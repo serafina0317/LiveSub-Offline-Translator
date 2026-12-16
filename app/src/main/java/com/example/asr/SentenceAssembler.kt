@@ -216,7 +216,14 @@ class SentenceAssembler(
             // Clause protection: even if ASR put a stray '.' after a trailing preposition/conjunction
             // (e.g. "...get to."), do NOT finalize immediately — wait the +0.6s continuation grace window.
             if (endsWithEnglishContinuation(core)) return false
-            if (core.last() in SENTENCE_PUNCTUATION) return true
+            val hasTerminalPunct = core.last() in SENTENCE_PUNCTUATION
+            // Minimum word-count protection: an intermediate fragment with < 2 English words and
+            // no sentence-ending punctuation (e.g. "Tossed") must NOT be split out standalone.
+            if (!hasTerminalPunct && !hasKana(core)) {
+                val wordCount = core.split(Regex("\\s+")).count { it.isNotEmpty() }
+                if (wordCount < 2) return false
+            }
+            if (hasTerminalPunct) return true
             if (hasKana(core) && !looksUnfinished(core)) {
                 return JAPANESE_ENDINGS.any { core.endsWith(it) }
             }

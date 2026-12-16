@@ -201,8 +201,8 @@ class OfflinePhraseRecognizer private constructor(
     }
 
     /**
-     * While someone keeps talking, sends a piece at each sentence break, or once it reaches the
-     * longest piece this model keeps up with, at the longest gap between words (see [PieceTiming]).
+     * Tracks ongoing speech for ~750ms pseudo-streaming live previews without forcibly cutting
+     * sentences mid-air on a fixed timer. Silero VAD handles natural pause detection.
      */
     private fun cutLongSpeech(window: FloatArray) {
         if (!vad.isSpeechDetected()) {
@@ -211,7 +211,7 @@ class OfflinePhraseRecognizer private constructor(
         }
         val now = samplesFedToVad
         if (pieceStart < 0) {
-            // Speech just began; the detector notices it a little late, so start a bit earlier
+            // Speech just began; include full 500ms pre-roll buffer before onset
             pieceStart = maxOf(0L, lastCut, now - SPEECH_ONSET_SAMPLES - LEAD_IN_SAMPLES)
             speechLevel = 0f
             quietRun = 0
@@ -219,40 +219,12 @@ class OfflinePhraseRecognizer private constructor(
             bestGapMiddle = -1L
         }
         val level = rms(window)
-        val isQuiet = speechLevel > 0f && level < speechLevel * GAP_LEVEL
-        if (isQuiet) {
-            if (quietRun == 0) quietRunStart = now - VAD_WINDOW
-            quietRun++
-            val gapMiddle = (quietRunStart + now) / 2
-            val longEnough = gapMiddle - pieceStart >= CHUNK_MIN_SAMPLES
-            if (longEnough && quietRun > bestGapRun) {
-                bestGapRun = quietRun
-                bestGapMiddle = gapMiddle
-            }
-            if (longEnough && quietRun >= windowsFor(timing.sentenceBreakSec)) {
-                // A sentence break: keep the model's punctuation
-                cutAt(gapMiddle, cutMidSpeech = false, reason = "sentence break")
-                return
-            }
-        } else {
-            // The speaker went on after a gap: part of their rhythm (gaps that ended the
-            // phrase are not, they never reach here)
-            if (quietRun >= WORD_GAP_WINDOWS) timing.recordWordGap(quietRun * WINDOW_SEC)
-            // Only speech sets the usual loudness, so gaps don't pull it down
+        if (level > 0f) {
             speechLevel = if (speechLevel == 0f) level else speechLevel * 0.95f + level * 0.05f
-            quietRun = 0
-        }
-        if (now - pieceStart >= (timing.maxPieceSec * SAMPLE_RATE).toLong()) {
-            // No sentence break for as long as this model keeps up with: cut between words,
-            // never inside one
-            val atWordGap = bestGapRun >= WORD_GAP_WINDOWS
-            cutAt(if (atWordGap) bestGapMiddle else now, cutMidSpeech = true,
-                reason = if (atWordGap) "longest word gap" else "no gap found")
-            return
         }
 
-        // Pseudo-streaming live preview: every ~720ms while speaking, snapshot current buffer
-        // into the single-slot conflated reference so bottom-line English updates at ~1s latency.
+        // Pseudo-streaming live preview: every ~750ms while speaking, snapshot the FULL accumulated
+        // audio from pieceStart to now into the single-slot conflated reference (zero queue buildup).
         val speechSamplesSoFar = now - pieceStart
         if (speechSamplesSoFar >= LIVE_PREVIEW_MIN_SAMPLES &&
             (lastLivePreviewAtSample < pieceStart || now - lastLivePreviewAtSample >= LIVE_PREVIEW_INTERVAL_SAMPLES)
@@ -465,10 +437,11 @@ class OfflinePhraseRecognizer private constructor(
         // 1.10s default trailing silence avoids chopping dramatic pauses in movies/games.
         private const val VAD_MIN_SILENCE_SEC = 1.10f
         private const val VAD_MIN_SPEECH_SEC = 0.28f
-        private const val VAD_MAX_SPEECH_SEC = 12.0f
+        // Generous 20s ceiling so natural multi-clause movie sentences are never chopped mid-air
+        private const val VAD_MAX_SPEECH_SEC = 20.0f
 
-        // Pseudo-streaming live preview cadence (~720ms interval, requires >= 600ms valid speech)
-        private const val LIVE_PREVIEW_INTERVAL_SAMPLES = (SAMPLE_RATE * 0.72f).toInt()
+        // Pseudo-streaming live preview cadence (~750ms interval, requires >= 600ms valid speech)
+        private const val LIVE_PREVIEW_INTERVAL_SAMPLES = (SAMPLE_RATE * 0.75f).toInt()
         private const val LIVE_PREVIEW_MIN_SAMPLES = (SAMPLE_RATE * 0.60f).toInt()
 
         // Speech is sent piece by piece. Quiet = below GAP_LEVEL of the speech's usual loudness.

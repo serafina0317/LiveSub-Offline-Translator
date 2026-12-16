@@ -27,6 +27,7 @@ import com.example.audio.StreamingResampler
 import com.example.audio.VoiceIsolationProcessor
 import com.example.data.AppDatabase
 import com.example.data.SettingsRepository
+import com.example.data.SubtitleStore
 import com.example.data.TranscriptEntity
 import com.example.translate.LocalTranslatorEngine
 import kotlinx.coroutines.CoroutineScope
@@ -203,6 +204,10 @@ class AudioCaptureService : Service() {
                     try {
                         when (event) {
                             is com.example.asr.AsrUtteranceEvent.Partial -> {
+                                if (SpeechValidator.isGenuineSpeech(event.text)) {
+                                    // Single Source of Truth: immediately update live English draft
+                                    SubtitleStore.upsertDraft(event.utteranceId, event.text)
+                                }
                                 if (!bottomLineEnglishOnlyEnabled && SpeechValidator.isGenuineSpeech(event.text)) {
                                     delayedPartial?.cancel()
                                     if (event.utteranceId != lastPartialUtteranceId) {
@@ -239,7 +244,9 @@ class AudioCaptureService : Service() {
                             is com.example.asr.AsrUtteranceEvent.Final -> {
                                 if (delayedPartialId <= event.utteranceId) delayedPartial?.cancel()
                                 if (SpeechValidator.isGenuineSpeech(event.text) && speechEngine.isConfirmedAsrEvent(event.text)) {
-                                    Log.d(PIPELINE_TAG, "Forwarding confirmed Final utterance (epoch=${event.utteranceId}) to translator: \"${event.text}\"")
+                                    // Atomically commit finalized English immediately, then enqueue into FIFO translator
+                                    SubtitleStore.commitFinalEnglish(event.utteranceId, event.text, event.timestamp)
+                                    Log.d(PIPELINE_TAG, "Forwarding confirmed Final utterance (epoch=${event.utteranceId}) to FIFO translator: \"${event.text}\"")
                                     translatorEngine.translateText(event.text, isFinal = true, utteranceId = event.utteranceId, languageHint = event.language)
                                 }
                             }
@@ -250,8 +257,19 @@ class AudioCaptureService : Service() {
                 }
             }
 
-            // Ephemeral in-memory subtitles only (LumaSub V3): finalized subtitles are NOT written
-            // to disk / Room DB, and clear automatically when capture stops or overlay closes.
+            // FIFO translation result collector: NEVER drops late finalized translations for older IDs!
+            pipelineScope.launch(Dispatchers.Default) {
+                translatorEngine.translationFlow.collect { result ->
+                    if (!result.status.isTranslation) return@collect
+                    if (!SpeechValidator.isGenuineSpeech(result.originalText)) return@collect
+                    val safeZh = if (SpeechValidator.isGenuineSpeech(result.translatedText)) result.translatedText else ""
+                    if (result.isFinal) {
+                        SubtitleStore.fillFinalTranslation(result.utteranceId, result.originalText, safeZh)
+                    } else if (safeZh.isNotEmpty()) {
+                        SubtitleStore.updateDraftTranslation(result.utteranceId, safeZh)
+                    }
+                }
+            }
         }
     }
 

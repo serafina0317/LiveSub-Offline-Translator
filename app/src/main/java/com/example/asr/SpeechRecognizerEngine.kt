@@ -984,8 +984,9 @@ class SpeechRecognizerEngine(
         }
         archivedDraftSentences.clear()
 
-        // Also split overly long continuous sentences (>18 words) cleanly at the nearest comma/semicolon
-        val finalParts = remainingParts.flatMap { SentenceAssembler.splitLongClause(it, maxWords = 18) }
+        // Keep natural sentences intact (do not artificially chop mid-clause); only guard single-word
+        // unpunctuated fragments via SentenceAssembler.
+        val finalParts = remainingParts
         if (finalParts.isEmpty()) {
             // Everything in this piece was already archived during pseudo-streaming
             activeBottomDraftText = ""

@@ -71,9 +71,9 @@ enum class SubtitleAlignment(val code: Int, val label: String) {
 }
 
 enum class SubtitleDisplayMode(val code: Int, val label: String) {
-    BILINGUAL(0, "双语"),
-    ENGLISH_ONLY(1, "仅英文"),
-    CHINESE_ONLY(2, "仅中文");
+    BILINGUAL(0, "双语对照"),
+    ENGLISH_ONLY(1, "仅原文"),
+    CHINESE_ONLY(2, "仅译文");
 
     companion object {
         fun fromCode(code: Int): SubtitleDisplayMode = entries.firstOrNull { it.code == code } ?: BILINGUAL
@@ -165,6 +165,8 @@ data class OverlaySettings(
     val maxLines: Int = maxSubtitleLines,
     val lingerTimeSeconds: Float = 0f,
     val isTextOutlineShadowEnabled: Boolean = true,
+    val isTextStrokeEnabled: Boolean = false,
+    val doubleTapLockEnabled: Boolean = false,
     val textShadowRadius: Float = 4.0f,
     val style: SubtitleStyle = SubtitleStyle.ROLL_UP,
     val widthDp: Int = 0,

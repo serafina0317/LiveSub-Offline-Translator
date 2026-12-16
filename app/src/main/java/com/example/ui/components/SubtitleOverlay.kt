@@ -90,6 +90,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.SubtitleItem
 import com.example.overlay.BACKGROUND_COLOR_PRESETS
 import com.example.overlay.BORDER_COLOR_PRESETS
 import com.example.overlay.CHINESE_COLOR_PRESETS
@@ -121,8 +122,7 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun SubtitleOverlay(
-    subtitles: Flow<OverlaySubtitle>,
-    partialText: String,
+    items: List<SubtitleItem>,
     isListening: Boolean,
     settings: OverlaySettings,
     onSettingsChanged: (OverlaySettings) -> Unit,
@@ -168,6 +168,10 @@ fun SubtitleOverlay(
 
     fun toggleControls() {
         if (isLocked) return
+        if (settings.doubleTapLockEnabled && !controlsVisible) {
+            onToggleClickThroughLock(true)
+            return
+        }
         val visible = !controlsVisible
         currentOnControlsChanged(visible, headerHeightPx)
         controlsVisible = visible
@@ -235,8 +239,7 @@ fun SubtitleOverlay(
                 }
 
                 DualZoneSubtitleContent(
-                    subtitles = subtitles,
-                    partialText = partialText,
+                    items = items,
                     isListening = isListening,
                     settings = settings,
                     isLocked = isLocked,
@@ -386,8 +389,7 @@ internal data class BilingualHistoryItem(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DualZoneSubtitleContent(
-    subtitles: Flow<OverlaySubtitle>,
-    partialText: String,
+    items: List<SubtitleItem>,
     isListening: Boolean,
     settings: OverlaySettings,
     isLocked: Boolean,
@@ -397,103 +399,29 @@ private fun DualZoneSubtitleContent(
     onMoveEnd: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // Up to 400 ephemeral in-memory sentences (never written to disk; cleared when capture stops)
-    val historyLimit = settings.rollUpHistory.coerceAtLeast(DEFAULT_ROLL_UP_HISTORY)
-    var historyItems by remember { mutableStateOf(listOf<BilingualHistoryItem>()) }
-
-    var activeDraftUtteranceId by remember { mutableStateOf(0L) }
-    var activeDraftOriginal by remember { mutableStateOf("") }
-    var activeDraftTranslation by remember { mutableStateOf("") }
-    var lastFinalizedUtteranceId by remember { mutableStateOf(0L) }
-    var lastFinalizedOriginal by remember { mutableStateOf("") }
-    var prevLivePartial by remember { mutableStateOf("") }
-    var localPendingIdCounter by remember { mutableStateOf(-1L) }
-
-    // Ephemeral clear: when user stops capture, wipe in-memory history cleanly
-    var wasListening by remember { mutableStateOf(isListening) }
-    LaunchedEffect(isListening) {
-        if (wasListening && !isListening) {
-            historyItems = emptyList()
-            activeDraftOriginal = ""
-            activeDraftTranslation = ""
-            lastFinalizedOriginal = ""
-        }
-        wasListening = isListening
+    // Single Source of Truth from SubtitleStore:
+    // Upper zone = finalized sentences (scrollable history, default visible height = 1 finalized item).
+    // Lower zone = active in-progress sentence (at most 1 item).
+    val historyItems = remember(items) {
+        items.filter { it.isFinal }.map { BilingualHistoryItem(it.id, it.enText, it.zhText) }
     }
-
-    val currentHistoryLimit by rememberUpdatedState(historyLimit)
-    LaunchedEffect(subtitles) {
-        subtitles.collect { subtitle ->
-            val orig = displayableText(subtitle.originalText).orEmpty()
-            val trans = displayableText(subtitle.translatedText).orEmpty()
-            if (orig.isEmpty() && trans.isEmpty()) return@collect
-
-            if (subtitle.isFinal) {
-                if (subtitle.utteranceId >= lastFinalizedUtteranceId) {
-                    lastFinalizedUtteranceId = subtitle.utteranceId
-                    lastFinalizedOriginal = orig
-                }
-                historyItems = upsertHistoryItem(
-                    items = historyItems,
-                    id = subtitle.utteranceId,
-                    originalText = orig,
-                    translatedText = trans,
-                    limit = currentHistoryLimit
-                )
-                if (subtitle.utteranceId >= activeDraftUtteranceId) {
-                    activeDraftOriginal = ""
-                    activeDraftTranslation = ""
-                }
-            } else {
-                if (subtitle.utteranceId > 0L && subtitle.utteranceId <= lastFinalizedUtteranceId) {
-                    return@collect
-                }
-                activeDraftUtteranceId = subtitle.utteranceId
-                if (orig.isNotEmpty()) activeDraftOriginal = orig
-                if (trans.isNotEmpty()) activeDraftTranslation = trans
-            }
-        }
-    }
-
-    LaunchedEffect(partialText) {
-        val cleaned = partialText.trim()
-        // Atomic UI-level commit safety net: if bottom-line English clears or switches to a brand-new
-        // sentence before the async online final translation returns, immediately archive the previous
-        // bottom-line sentence into historyItems so it NEVER vanishes from screen.
-        val prev = prevLivePartial
-        if (prev.isNotEmpty() && prev != cleaned) {
-            val isSameGrowingSentence = cleaned.isNotEmpty() &&
-                (cleaned.startsWith(prev.take(minOf(12, prev.length)), ignoreCase = true) ||
-                    prev.startsWith(cleaned.take(minOf(12, cleaned.length)), ignoreCase = true))
-            val alreadyInHistory = historyItems.lastOrNull()?.let {
-                normalizeHistoryText(it.originalText) == normalizeHistoryText(prev)
-            } == true
-            if (!isSameGrowingSentence && !alreadyInHistory && normalizeHistoryText(prev) != normalizeHistoryText(lastFinalizedOriginal)) {
-                val pendingId = if (activeDraftUtteranceId > 0L) activeDraftUtteranceId else localPendingIdCounter--
-                historyItems = upsertHistoryItem(
-                    items = historyItems,
-                    id = pendingId,
-                    originalText = prev,
-                    translatedText = activeDraftTranslation,
-                    limit = currentHistoryLimit
-                )
-            }
-        }
-        prevLivePartial = cleaned
-        if (cleaned.isNotEmpty() && cleaned != lastFinalizedOriginal) {
-            lastFinalizedOriginal = ""
-        }
+    val activeDraft = remember(items) {
+        items.lastOrNull { !it.isFinal }
     }
 
     val textOpacity = settings.textOpacity.coerceIn(0.5f, 1f)
-    val shadow = if (settings.isTextOutlineShadowEnabled) {
-        Shadow(
+    val shadow = when {
+        settings.isTextStrokeEnabled -> Shadow(
+            color = Color.Black.copy(alpha = 0.98f * textOpacity),
+            offset = Offset(0f, 0f),
+            blurRadius = 6f
+        )
+        settings.isTextOutlineShadowEnabled -> Shadow(
             color = Color.Black.copy(alpha = 0.92f * textOpacity),
             offset = Offset(1.5f, 1.5f),
             blurRadius = settings.textShadowRadius.coerceAtLeast(3.5f)
         )
-    } else {
-        Shadow.None
+        else -> Shadow.None
     }
 
     val enFontSizeSp = settings.fontSizeSp.coerceIn(12f, 30f)
@@ -534,24 +462,18 @@ private fun DualZoneSubtitleContent(
         )
     )
 
-    // Generous upper-zone height with vertical padding so the latest finalized sentence (EN + ZH)
-    // is ALWAYS 100% visible without clipping the top half of English letters.
+    // Compact max height: fits 1 latest finalized bilingual sentence without expanding over bottom buttons
     val density = LocalDensity.current
     val upperZoneHeight: Dp = with(density) {
         when (settings.displayMode) {
-            SubtitleDisplayMode.BILINGUAL -> (enLineHeight.toDp() * 2.25f) + (zhLineHeight.toDp() * 2.0f) + 16.dp
-            SubtitleDisplayMode.ENGLISH_ONLY -> (enLineHeight.toDp() * 2.35f) + 12.dp
-            SubtitleDisplayMode.CHINESE_ONLY -> (zhLineHeight.toDp() * 2.35f) + 12.dp
+            SubtitleDisplayMode.BILINGUAL -> (enLineHeight.toDp() * 2.15f) + (zhLineHeight.toDp() * 1.9f) + 14.dp
+            SubtitleDisplayMode.ENGLISH_ONLY -> (enLineHeight.toDp() * 2.25f) + 10.dp
+            SubtitleDisplayMode.CHINESE_ONLY -> (zhLineHeight.toDp() * 2.25f) + 10.dp
         }
     }
 
-    val cleanedPartial = partialText.trim()
-    val effectiveLiveOriginal = when {
-        cleanedPartial.isNotEmpty() && cleanedPartial != lastFinalizedOriginal -> cleanedPartial
-        activeDraftOriginal.isNotEmpty() -> activeDraftOriginal
-        else -> ""
-    }
-    val effectiveLiveTranslation = activeDraftTranslation
+    val effectiveLiveOriginal = activeDraft?.enText.orEmpty()
+    val effectiveLiveTranslation = activeDraft?.zhText.orEmpty()
     val hasAnyContent = historyItems.isNotEmpty() || effectiveLiveOriginal.isNotEmpty() || effectiveLiveTranslation.isNotEmpty()
 
     Column(modifier = modifier.fillMaxWidth()) {

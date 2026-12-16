@@ -14,7 +14,10 @@ import com.example.asr.ModelManager
 import com.example.asr.SpeechRecognizerEngine
 import com.example.asr.SpeechValidator
 import com.example.data.AppDatabase
+import com.example.data.SubtitleItem
+import com.example.data.SubtitleStore
 import com.example.data.TranscriptEntity
+import java.io.File
 import com.example.overlay.FloatingSubtitleService
 import com.example.service.AudioCaptureService
 import com.example.translate.LocalTranslatorEngine
@@ -159,6 +162,43 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
 
     // Floating overlay window state
     val isFloatingOverlayActive: StateFlow<Boolean> = com.example.overlay.FloatingSubtitleService.isOverlayActive
+    val isOverlayLocked: StateFlow<Boolean> = FloatingSubtitleService.currentSettings
+        .map { it.isClickThroughLocked }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    // Single source of truth for both main timeline and floating overlay
+    val subtitleItems: StateFlow<List<SubtitleItem>> = SubtitleStore.items
+
+    fun clearSubtitles() {
+        SubtitleStore.clear()
+        _sessionHistory.value = emptyList()
+        _liveDraftTranslation.value = ""
+    }
+
+    fun setOverlayClickThroughLocked(locked: Boolean) {
+        val current = FloatingSubtitleService.currentSettings.value
+        FloatingSubtitleService.updateSettings(current.copy(isClickThroughLocked = locked))
+        if (FloatingSubtitleService.isOverlayActive.value) {
+            val intent = Intent(context, FloatingSubtitleService::class.java).apply {
+                action = if (locked) {
+                    FloatingSubtitleService.ACTION_LOCK_OVERLAY
+                } else {
+                    FloatingSubtitleService.ACTION_UNLOCK_OVERLAY
+                }
+            }
+            context.startService(intent)
+        }
+    }
+
+    fun getModelFolderSizeMb(subdir: String): Long {
+        val dir = File(context.filesDir, "models/$subdir")
+        if (!dir.exists()) return 0L
+        var bytes = 0L
+        dir.walkTopDown().forEach { file ->
+            if (file.isFile) bytes += file.length()
+        }
+        return bytes / (1024L * 1024L)
+    }
 
     // Capture mode toggle (Internal Media vs Microphone)
     private val _isMicMode = MutableStateFlow(false)
@@ -285,6 +325,8 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
                     showOriginal = settings.showOriginalSpeech,
                     lingerTimeSeconds = settings.subtitleLingerTimeSeconds,
                     isTextOutlineShadowEnabled = settings.isTextOutlineShadowEnabled,
+                    isTextStrokeEnabled = settings.isTextStrokeEnabled,
+                    doubleTapLockEnabled = settings.doubleTapLockEnabled,
                     textShadowRadius = settings.textShadowRadius,
                     style = com.example.overlay.SubtitleStyle.fromCode(settings.subtitleStyle),
                     widthDp = settings.overlayWidthDp,
@@ -300,12 +342,18 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
     }
 
     fun toggleMicMode(enabled: Boolean) {
-        if (!isCapturing.value) {
-            _isMicMode.value = enabled
+        _isMicMode.value = enabled
+    }
+
+    fun stopCaptureForSwitch() {
+        val intent = Intent(context, AudioCaptureService::class.java).apply {
+            action = AudioCaptureService.ACTION_STOP_CAPTURE
         }
+        context.startService(intent)
     }
 
     fun startInternalCapture(resultCode: Int, data: Intent) {
+        _isMicMode.value = false
         val intent = Intent(context, AudioCaptureService::class.java).apply {
             action = AudioCaptureService.ACTION_START_INTERNAL_CAPTURE
             putExtra(AudioCaptureService.EXTRA_RESULT_CODE, resultCode)
@@ -316,6 +364,7 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
     }
 
     fun startMicCapture() {
+        _isMicMode.value = true
         val intent = Intent(context, AudioCaptureService::class.java).apply {
             action = AudioCaptureService.ACTION_START_MIC_CAPTURE
         }
@@ -328,6 +377,7 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
         }
         context.startService(intent)
         // Ephemeral history: wipe in-memory session subtitles immediately on stop
+        SubtitleStore.clear()
         _sessionHistory.value = emptyList()
         _liveDraftTranslation.value = ""
         if (appSettings.value.isAutoOverlayEnabled && isFloatingOverlayActive.value) {

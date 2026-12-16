@@ -31,6 +31,7 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.example.asr.SpeechValidator
 import com.example.data.AppSettings
 import com.example.data.SettingsRepository
+import com.example.data.SubtitleStore
 import com.example.service.AudioCaptureService
 import com.example.service.NotificationHelper
 import com.example.translate.SubtitleOrderGate
@@ -103,6 +104,7 @@ class FloatingSubtitleService : Service() {
     companion object {
         const val ACTION_START_OVERLAY = "com.example.action.START_OVERLAY"
         const val ACTION_STOP_OVERLAY = "com.example.action.STOP_OVERLAY"
+        const val ACTION_LOCK_OVERLAY = "com.example.action.LOCK_OVERLAY"
         const val ACTION_UNLOCK_OVERLAY = "com.example.action.UNLOCK_OVERLAY"
 
         private const val MIN_WINDOW_WIDTH_DP = 200
@@ -138,6 +140,9 @@ class FloatingSubtitleService : Service() {
                     return START_NOT_STICKY
                 }
                 showOverlay()
+            }
+            ACTION_LOCK_OVERLAY -> {
+                setClickThroughLocked(true)
             }
             ACTION_UNLOCK_OVERLAY -> {
                 setClickThroughLocked(false)
@@ -190,7 +195,9 @@ class FloatingSubtitleService : Service() {
         val maxY = (metrics.heightPixels - viewH - dpToPx(36)).coerceAtLeast(minY)
 
         params.x = if (savedX >= 0) savedX.coerceIn(minX, maxX) else ((metrics.widthPixels - targetWidth) / 2).coerceIn(minX, maxX)
-        params.y = if (savedY >= 0) savedY.coerceIn(minY, maxY) else (metrics.heightPixels - viewH - dpToPx(64)).coerceIn(minY, maxY)
+        // Default initial Y in the upper-middle of the screen so it NEVER covers bottom Start/Stop controls
+        val defaultY = (metrics.heightPixels * 0.24f).toInt()
+        params.y = if (savedY >= 0) savedY.coerceIn(minY, maxY) else defaultY.coerceIn(minY, maxY)
 
         try {
             wm.updateViewLayout(view, params)
@@ -244,7 +251,7 @@ class FloatingSubtitleService : Service() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = ((metrics.widthPixels - initialWidth) / 2).coerceAtLeast(dpToPx(6))
-            y = (metrics.heightPixels - dpToPx(200)).coerceAtLeast(dpToPx(48))
+            y = (metrics.heightPixels * 0.24f).toInt().coerceAtLeast(dpToPx(48))
         }
         layoutParams = params
 
@@ -258,16 +265,14 @@ class FloatingSubtitleService : Service() {
         composeView.setViewTreeViewModelStoreOwner(lifecycleOwner)
         composeView.setViewTreeSavedStateRegistryOwner(lifecycleOwner)
 
-        val subtitleFlow = subtitleEvents.receiveAsFlow()
         composeView.setContent {
             MyApplicationTheme {
-                val partialText by floatingPartialText.collectAsStateWithLifecycle()
+                val items by SubtitleStore.items.collectAsStateWithLifecycle()
                 val settings by currentSettings.collectAsStateWithLifecycle()
                 val isListening by AudioCaptureService.isServiceRunning.collectAsStateWithLifecycle()
 
                 SubtitleOverlay(
-                    subtitles = subtitleFlow,
-                    partialText = partialText,
+                    items = items,
                     isListening = isListening,
                     settings = settings,
                     onSettingsChanged = { newSettings -> persistOverlaySettings(newSettings) },
@@ -475,6 +480,8 @@ class FloatingSubtitleService : Service() {
                         showOriginal = appSettings.showOriginalSpeech,
                         lingerTimeSeconds = appSettings.subtitleLingerTimeSeconds,
                         isTextOutlineShadowEnabled = appSettings.isTextOutlineShadowEnabled,
+                        isTextStrokeEnabled = appSettings.isTextStrokeEnabled,
+                        doubleTapLockEnabled = appSettings.doubleTapLockEnabled,
                         textShadowRadius = appSettings.textShadowRadius,
                         style = SubtitleStyle.fromCode(appSettings.subtitleStyle),
                         widthDp = appSettings.overlayWidthDp,

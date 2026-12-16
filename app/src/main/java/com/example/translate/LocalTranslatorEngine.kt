@@ -605,20 +605,33 @@ class LocalTranslatorEngine(private val context: Context) {
             TranslationEngineType.SMART_AUTO -> {
                 _isModelMissing.value = false
                 if (!request.isFinal) {
-                    // Stage 1 (Live bottom-line draft): millisecond-level local offline translation
-                    // for zero network jitter & phone-native subtitle feel.
-                    val localDraft = opusMtOfflineEngine.translate(text, srcCode, tgtCode)
-                        ?: translateWithMlKit(text, srcCode, tgtCode)
+                    // Stage 1 (Live draft): local OPUS-MT offline translation for zero jitter
+                    val localDraft = try {
+                        opusMtOfflineEngine.translate(text, srcCode, tgtCode)
+                    } catch (_: Throwable) {
+                        null
+                    } ?: translateWithMlKit(text, srcCode, tgtCode)
                     result(localDraft.orEmpty(), TranslationStatus.TRANSLATED)
                 } else {
-                    // Stage 2 (Finalized sentence pushed to upper zone): high-quality domestic Bing CN
-                    // online translation (2.5s timeout), seamlessly falling back to local offline engine.
-                    val bingResult = bingCnEngine.translate(text, srcCode, tgtCode)
+                    // Stage 2 (Finalized sentence): try online Bing CN with strict 1.5s timeout;
+                    // on timeout or ANY network exception, MUST invoke local OPUS-MT offline model!
+                    val bingResult = try {
+                        withTimeoutOrNull(1_500L) {
+                            bingCnEngine.translate(text, srcCode, tgtCode)
+                        }?.takeIf { it.isNotBlank() }
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "Online Bing translate failed (${e.javaClass.simpleName}), falling back to OPUS-MT")
+                        null
+                    }
                     if (bingResult != null) {
                         result(bingResult, TranslationStatus.TRANSLATED)
                     } else {
-                        val offlineFallback = opusMtOfflineEngine.translate(text, srcCode, tgtCode)
-                            ?: translateWithMlKit(text, srcCode, tgtCode)
+                        val offlineFallback = try {
+                            opusMtOfflineEngine.translate(text, srcCode, tgtCode)
+                        } catch (e: Throwable) {
+                            Log.w(TAG, "OPUS-MT fallback error: ${e.message}")
+                            null
+                        } ?: translateWithMlKit(text, srcCode, tgtCode)
                         result(offlineFallback.orEmpty(), TranslationStatus.TRANSLATED)
                     }
                 }

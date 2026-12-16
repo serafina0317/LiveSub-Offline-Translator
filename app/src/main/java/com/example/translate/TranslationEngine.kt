@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger
 enum class TranslationEngineType(val code: Int, val label: String, val shortLabel: String) {
     SMART_AUTO(0, "智能优先", "智能优先"),
     OPUS_MT_OFFLINE(1, "本地离线", "本地离线"),
-    BING_CN_ONLY(2, "必应翻译", "必应翻译"),
+    BING_CN_ONLY(2, "在线翻译", "在线翻译"),
     ML_KIT_OFFLINE(3, "Google 离线", "Google 离线"),
     GOOGLE_ONLINE(4, "Google 在线", "Google 在线");
 
@@ -200,7 +200,7 @@ class BingCnTranslationEngine : TranslationEngine {
 
     companion object {
         private const val TAG = "BingCnTranslator"
-        private const val TIMEOUT_MS = 2_500L
+        private const val TIMEOUT_MS = 1_500L
         private const val SESSION_TTL_MS = 10 * 60 * 1000L
         private const val BING_PAGE_URL = "https://cn.bing.com/translator"
         private const val BING_TRANSLATE_URL = "https://cn.bing.com/ttranslatev3"

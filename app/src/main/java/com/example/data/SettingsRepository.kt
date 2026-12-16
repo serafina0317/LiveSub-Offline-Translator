@@ -76,6 +76,8 @@ data class AppSettings(
 
     // ---- Developer: subtitle rendering ----
     val isTextOutlineShadowEnabled: Boolean = true,
+    val isTextStrokeEnabled: Boolean = false,
+    val doubleTapLockEnabled: Boolean = false,
     val textShadowRadius: Float = 4.0f
 )
 
@@ -131,6 +133,8 @@ class SettingsRepository(context: Context) {
         val KEY_LANDSCAPE_W = intPreferencesKey("pref_landscape_w_dp")
         val KEY_ROLL_UP_HISTORY = intPreferencesKey("pref_roll_up_history")
         val KEY_TEXT_OUTLINE_SHADOW = booleanPreferencesKey("pref_text_outline_shadow")
+        val KEY_TEXT_STROKE = booleanPreferencesKey("pref_text_stroke")
+        val KEY_DOUBLE_TAP_LOCK = booleanPreferencesKey("pref_double_tap_lock")
         val KEY_TEXT_SHADOW_RADIUS = floatPreferencesKey("pref_text_shadow_radius")
         val KEY_SUBTITLE_ALIGNMENT = intPreferencesKey("pref_subtitle_alignment")
         val KEY_OVERLAY_THEME = stringPreferencesKey("pref_overlay_theme")
@@ -189,6 +193,8 @@ class SettingsRepository(context: Context) {
             landscapeY = preferences[PreferencesKeys.KEY_LANDSCAPE_Y] ?: d.landscapeY,
             landscapeWidthDp = preferences[PreferencesKeys.KEY_LANDSCAPE_W] ?: d.landscapeWidthDp,
             isTextOutlineShadowEnabled = preferences[PreferencesKeys.KEY_TEXT_OUTLINE_SHADOW] ?: d.isTextOutlineShadowEnabled,
+            isTextStrokeEnabled = preferences[PreferencesKeys.KEY_TEXT_STROKE] ?: d.isTextStrokeEnabled,
+            doubleTapLockEnabled = preferences[PreferencesKeys.KEY_DOUBLE_TAP_LOCK] ?: d.doubleTapLockEnabled,
             textShadowRadius = preferences[PreferencesKeys.KEY_TEXT_SHADOW_RADIUS] ?: d.textShadowRadius
         )
     }
@@ -290,6 +296,14 @@ class SettingsRepository(context: Context) {
 
     suspend fun updateTextOutlineShadow(enabled: Boolean) {
         appContext.dataStore.edit { it[PreferencesKeys.KEY_TEXT_OUTLINE_SHADOW] = enabled }
+    }
+
+    suspend fun updateTextStroke(enabled: Boolean) {
+        appContext.dataStore.edit { it[PreferencesKeys.KEY_TEXT_STROKE] = enabled }
+    }
+
+    suspend fun updateDoubleTapLock(enabled: Boolean) {
+        appContext.dataStore.edit { it[PreferencesKeys.KEY_DOUBLE_TAP_LOCK] = enabled }
     }
 
     suspend fun updateTextShadowRadius(radius: Float) {
