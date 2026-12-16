@@ -2,17 +2,17 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// LumaSub "Rainy Night Mist-Blue Frosted Glass" Palette
-val LumaBgTop = Color(0xFF0E151F)
-val LumaBgBottom = Color(0xFF1B2736)
-val LumaFrostedSurface = Color(0xE6141E2B)
-val LumaCardSurface = Color(0xCC162130)
-val LumaElevatedSurface = Color(0xFF1E2B3C)
-val LumaHairline = Color(0x28FFFFFF)
-val LumaTextPrimary = Color(0xFFF5F7FA)
-val LumaTextSecondary = Color(0x99DCE4EE)
-val LumaIceMistAccent = Color(0xFFD6E6F5)
-val LumaIceMistDim = Color(0x33D6E6F5)
-val LumaErrorSoft = Color(0xFFF28B82)
-val LumaErrorContainer = Color(0xCC3B1D22)
-val LumaStatusGreen = Color(0xFF7DD3A8)
+// LumaSub V4 "Morning-Mist Blue-Gray Glass" Palette — brighter, airy, high contrast
+val LumaBgTop = Color(0xFF1E2C3A)
+val LumaBgBottom = Color(0xFF2E4152)
+val LumaFrostedSurface = Color(0xEE1B2836)
+val LumaCardSurface = Color(0x26FFFFFF)
+val LumaElevatedSurface = Color(0x33FFFFFF)
+val LumaHairline = Color(0x40FFFFFF)
+val LumaTextPrimary = Color(0xFFFFFFFF)
+val LumaTextSecondary = Color(0xCCDCE6F0)
+val LumaIceMistAccent = Color(0xFFE6F0FA)
+val LumaIceMistDim = Color(0x38E6F0FA)
+val LumaErrorSoft = Color(0xFFFF9B93)
+val LumaErrorContainer = Color(0xCC4A1F25)
+val LumaStatusGreen = Color(0xFF86E2B4)

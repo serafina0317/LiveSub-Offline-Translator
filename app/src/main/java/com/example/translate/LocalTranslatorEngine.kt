@@ -604,14 +604,23 @@ class LocalTranslatorEngine(private val context: Context) {
         return when (_translationEngineType.value) {
             TranslationEngineType.SMART_AUTO -> {
                 _isModelMissing.value = false
-                // 1. Prefer domestic Bing CN (2.5s timeout); 2. Seamless offline OPUS-MT fallback; 3. ML Kit if installed
-                val bingResult = bingCnEngine.translate(text, srcCode, tgtCode)
-                if (bingResult != null) {
-                    result(bingResult, TranslationStatus.TRANSLATED)
-                } else {
-                    val opusFallback = opusMtOfflineEngine.translate(text, srcCode, tgtCode)
+                if (!request.isFinal) {
+                    // Stage 1 (Live bottom-line draft): millisecond-level local offline translation
+                    // for zero network jitter & phone-native subtitle feel.
+                    val localDraft = opusMtOfflineEngine.translate(text, srcCode, tgtCode)
                         ?: translateWithMlKit(text, srcCode, tgtCode)
-                    result(opusFallback.orEmpty(), TranslationStatus.TRANSLATED)
+                    result(localDraft.orEmpty(), TranslationStatus.TRANSLATED)
+                } else {
+                    // Stage 2 (Finalized sentence pushed to upper zone): high-quality domestic Bing CN
+                    // online translation (2.5s timeout), seamlessly falling back to local offline engine.
+                    val bingResult = bingCnEngine.translate(text, srcCode, tgtCode)
+                    if (bingResult != null) {
+                        result(bingResult, TranslationStatus.TRANSLATED)
+                    } else {
+                        val offlineFallback = opusMtOfflineEngine.translate(text, srcCode, tgtCode)
+                            ?: translateWithMlKit(text, srcCode, tgtCode)
+                        result(offlineFallback.orEmpty(), TranslationStatus.TRANSLATED)
+                    }
                 }
             }
 

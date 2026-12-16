@@ -151,11 +151,14 @@ class AudioCaptureService : Service() {
         }
 
         private const val PIPELINE_TAG = "AudioCaptureService"
-        // Anti-flicker throttling for streaming Chinese draft translations:
-        // refresh at most every ~450ms and after >= 2 new English words (or 900ms max wait).
-        private const val PARTIAL_DEBOUNCE_MS = 450L
-        private const val PARTIAL_MAX_WAIT_MS = 900L
+        // V4 Smart Dual-Stage draft throttling:
+        // Only translate bottom-line drafts once >= 3 English words are present and >= 700ms elapsed
+        // with >= 2 newly added words (uses local offline OPUS-MT in Smart Auto mode).
+        private const val PARTIAL_DEBOUNCE_MS = 700L
+        private const val PARTIAL_MAX_WAIT_MS = 1_100L
+        private const val PARTIAL_MIN_WORDS_START = 3
         private const val PARTIAL_MIN_WORD_DELTA = 2
+        @Volatile private var bottomLineEnglishOnlyEnabled = false
 
         private fun countWords(text: String): Int =
             text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
@@ -200,31 +203,34 @@ class AudioCaptureService : Service() {
                     try {
                         when (event) {
                             is com.example.asr.AsrUtteranceEvent.Partial -> {
-                                if (SpeechValidator.isGenuineSpeech(event.text)) {
+                                if (!bottomLineEnglishOnlyEnabled && SpeechValidator.isGenuineSpeech(event.text)) {
                                     delayedPartial?.cancel()
                                     if (event.utteranceId != lastPartialUtteranceId) {
                                         lastTranslatedWordCount = 0
                                     }
-                                    val elapsedMs = SystemClock.elapsedRealtime() - lastPartialSentAtMs
                                     val wordCount = countWords(event.text)
-                                    val wordDelta = wordCount - lastTranslatedWordCount
-                                    val shouldSendNow = elapsedMs >= PARTIAL_DEBOUNCE_MS &&
-                                        (lastTranslatedWordCount == 0 || wordDelta >= PARTIAL_MIN_WORD_DELTA || elapsedMs >= PARTIAL_MAX_WAIT_MS)
-                                    if (shouldSendNow) {
-                                        sendPartial(event)
-                                    } else {
-                                        val waitMs = if (wordDelta >= PARTIAL_MIN_WORD_DELTA || lastTranslatedWordCount == 0) {
-                                            (PARTIAL_DEBOUNCE_MS - elapsedMs).coerceAtLeast(120L)
+                                    // Wait until at least 3 English words to avoid noisy fragment translations
+                                    if (wordCount >= PARTIAL_MIN_WORDS_START) {
+                                        val elapsedMs = SystemClock.elapsedRealtime() - lastPartialSentAtMs
+                                        val wordDelta = wordCount - lastTranslatedWordCount
+                                        val shouldSendNow = elapsedMs >= PARTIAL_DEBOUNCE_MS &&
+                                            (lastTranslatedWordCount == 0 || wordDelta >= PARTIAL_MIN_WORD_DELTA || elapsedMs >= PARTIAL_MAX_WAIT_MS)
+                                        if (shouldSendNow) {
+                                            sendPartial(event)
                                         } else {
-                                            (PARTIAL_MAX_WAIT_MS - elapsedMs).coerceAtLeast(PARTIAL_DEBOUNCE_MS)
-                                        }
-                                        delayedPartialId = event.utteranceId
-                                        delayedPartial = launch {
-                                            delay(waitMs)
-                                            try {
-                                                sendPartial(event)
-                                            } catch (e: Exception) {
-                                                Log.e(PIPELINE_TAG, "Could not forward a draft to the translator", e)
+                                            val waitMs = if (wordDelta >= PARTIAL_MIN_WORD_DELTA || lastTranslatedWordCount == 0) {
+                                                (PARTIAL_DEBOUNCE_MS - elapsedMs).coerceAtLeast(150L)
+                                            } else {
+                                                (PARTIAL_MAX_WAIT_MS - elapsedMs).coerceAtLeast(PARTIAL_DEBOUNCE_MS)
+                                            }
+                                            delayedPartialId = event.utteranceId
+                                            delayedPartial = launch {
+                                                delay(waitMs)
+                                                try {
+                                                    if (!bottomLineEnglishOnlyEnabled) sendPartial(event)
+                                                } catch (e: Exception) {
+                                                    Log.e(PIPELINE_TAG, "Could not forward a draft to the translator", e)
+                                                }
                                             }
                                         }
                                     }
@@ -270,6 +276,7 @@ class AudioCaptureService : Service() {
                 isDebugRecordingActive = settings.isDebugAudioRecordingEnabled
                 noiseGateLevel = settings.noiseGateThreshold
                 isAutoOverlayEnabled = settings.isAutoOverlayEnabled
+                bottomLineEnglishOnlyEnabled = settings.bottomLineEnglishOnly
 
                 speechEngine.silenceEndpointDelay = settings.silenceEndpointDelay
                 speechEngine.maxUtteranceWindow = settings.maxUtteranceWindow

@@ -79,14 +79,19 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
 
     fun initializeSpeechRecognizer() {
         viewModelScope.launch(Dispatchers.IO) {
-            // Accuracy-mode models can be locked to the chosen spoken language
+            // Wait until bundled model extraction & startup scan complete so we never show
+            // a false "ASR model not installed" error while extracting assets on first launch.
+            if (!modelManager.hasScannedModels.value) return@launch
             speechEngine.spokenLanguageHint = sourceLanguage.value.takeUnless { it.isAutoDetect }?.code
             if (voskModelStore.selected() == null && !modelManager.isSelectedModelReady()) {
                 Log.w("AudioTranslatorViewModel", "Cannot initialize speech recognizer: selected model ${modelManager.selectedModel.value.id} is not installed")
                 return@launch
             }
-            // Single-flight; a no-op if this model is already loaded or a capture is running.
-            speechEngine.initEngine()
+            if (speechEngine.initEngine()) {
+                if (_errorMessage.value?.contains("ASR") == true || _errorMessage.value?.contains("模型") == true) {
+                    _errorMessage.value = null
+                }
+            }
         }
     }
 
@@ -175,10 +180,10 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
     init {
         viewModelScope.launch { settingsRepository.applyTunedDefaultsOnce() }
 
-        // Automatically initialize the speech engine once bundled offline models finish extracting
+        // Automatically initialize the speech engine once bundled offline models finish extracting & scanning
         viewModelScope.launch {
-            modelManager.bundledInitState.collect { state ->
-                if (state is com.example.asr.BundledModelState.Ready) {
+            modelManager.hasScannedModels.collect { scanned ->
+                if (scanned) {
                     initializeSpeechRecognizer()
                 }
             }
@@ -277,6 +282,7 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
                     style = com.example.overlay.SubtitleStyle.fromCode(settings.subtitleStyle),
                     widthDp = settings.overlayWidthDp,
                     isNoiseReductionEnabled = settings.noiseReduction != com.example.audio.NoiseReduction.OFF.code,
+                    bottomLineEnglishOnly = settings.bottomLineEnglishOnly,
                     translationEngine = com.example.translate.TranslationEngineType.fromCode(settings.translationEngine),
                     rollUpHistory = settings.rollUpHistory,
                     alignment = com.example.overlay.SubtitleAlignment.fromCode(settings.subtitleAlignment)

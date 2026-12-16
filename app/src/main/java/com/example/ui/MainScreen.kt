@@ -328,7 +328,7 @@ private fun TranslateTab(
         // Subtle frosted status line
         FrostedStatusStrip(
             isReady = isModelInstalled && !isExtractingBundled,
-            modeLabel = latencyLabel(latencyMode),
+            modeLabel = "Parakeet TDT v2",
             engineLabel = translationEngine.shortLabel,
             onClick = onOpenSettings
         )
@@ -565,19 +565,19 @@ private fun LivePreviewArea(
                     Spacer(modifier = Modifier.height(14.dp))
                 }
                 Text(
-                    text = if (isCapturing) "正在聆听英语视频…" else "无框悬浮 · 阅后即焚",
+                    text = if (isCapturing) "正在聆听英语语音…" else "就绪 · 点击下方开始启动双语字幕",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Normal,
-                    letterSpacing = 1.sp,
+                    letterSpacing = 0.8.sp,
                     color = LumaTextPrimary,
                     textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = if (isCapturing) {
-                        "切回视频 App 即可观看无框纯透明双语字幕\n双击悬浮字幕可唤出外观设置与锁定穿透"
+                        "切回视频 App 即可观看无框透明双语字幕\n双击字幕可唤出设置与关闭按钮"
                     } else {
-                        "默认无框纯透明悬浮，不遮挡视频画面\n上滑可回看最近 400 句，停止即自动清空"
+                        "默认无框纯透明悬浮，双击字幕可调整外观与锁定穿透"
                     },
                     fontSize = 12.sp,
                     lineHeight = 19.sp,

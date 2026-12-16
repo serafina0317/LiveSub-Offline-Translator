@@ -398,9 +398,9 @@ class ModelManager(private val context: Context) {
         // Official sherpa-onnx model release (GitHub)
         const val RELEASE_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models"
 
-        // Default selection on a fresh install: bundled English-specialized models
+        // Default selection on a fresh install: Parakeet TDT v2 (English) is the sole built-in ASR model
         const val DEFAULT_MODEL_ID = "kroko_en"
-        const val DEFAULT_ACCURATE_MODEL_ID = "moonshine_en"
+        const val DEFAULT_ACCURATE_MODEL_ID = "parakeet_v2_en"
         const val BUNDLED_ASSETS_DIR = "bundled_models"
         // Built-in open-source offline En->Zh translation model (OPUS-MT quantized ONNX)
         const val MT_EN_ZH_DIR = "_mt_en_zh"
@@ -574,14 +574,15 @@ class ModelManager(private val context: Context) {
 
             for (subdir in subdirs) {
                 val files = assetManager.list("$BUNDLED_ASSETS_DIR/$subdir")?.filter { it.isNotBlank() }.orEmpty()
-                val label = when (subdir) {
-                    "kroko_en" -> "英文流式识别模型"
-                    "moonshine_en" -> "英文高精短句模型"
-                    VAD_DIR -> "语音端点检测模型"
-                    DENOISER_DIR -> "人声降噪模型"
-                    MT_EN_ZH_DIR -> "开源离线翻译模型"
-                    else -> subdir
-                }
+            val label = when (subdir) {
+                "parakeet_v2_en" -> "Parakeet TDT v2 英文语音模型"
+                "kroko_en" -> "英文流式识别模型"
+                "moonshine_en" -> "英文高精短句模型"
+                VAD_DIR -> "语音端点检测模型"
+                DENOISER_DIR -> "人声降噪模型"
+                MT_EN_ZH_DIR -> "开源离线翻译模型"
+                else -> subdir
+            }
                 for (fileName in files) {
                     val target = File(File(modelsRoot, subdir), fileName)
                     if (!target.exists() || target.length() < 10L) {
@@ -596,21 +597,40 @@ class ModelManager(private val context: Context) {
             }
 
             Log.i(TAG, "Extracting ${pending.size} bundled model file(s) from APK assets...")
-            val buffer = ByteArray(64 * 1024)
+            // Estimate total bytes for smooth byte-level progress bar (works directly with noCompress)
+            val fileSizes = pending.map { task ->
+                try {
+                    assetManager.openFd(task.assetPath).use { fd -> fd.length.coerceAtLeast(1L) }
+                } catch (_: Exception) {
+                    1_000_000L
+                }
+            }
+            val totalBytes = fileSizes.sum().coerceAtLeast(1L)
+            var copiedBytes = 0L
+            val buffer = ByteArray(128 * 1024)
+
             pending.forEachIndexed { index, task ->
-                val stepProgress = index.toFloat() / pending.size.toFloat()
                 _bundledInitState.value = BundledModelState.Extracting(
-                    progress = stepProgress,
-                    message = "正在初始化${task.groupLabel}（${index + 1}/${pending.size}）…"
+                    progress = (copiedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f),
+                    message = "正在释放${task.groupLabel}（${index + 1}/${pending.size}）…"
                 )
                 task.targetFile.parentFile?.mkdirs()
                 val temp = File(task.targetFile.parentFile, "${task.targetFile.name}$STAGING_SUFFIX")
                 try {
+                    var lastReportBytes = copiedBytes
                     assetManager.open(task.assetPath).use { input ->
                         BufferedOutputStream(FileOutputStream(temp), buffer.size).use { output ->
                             var read: Int
                             while (input.read(buffer).also { read = it } != -1) {
                                 output.write(buffer, 0, read)
+                                copiedBytes += read
+                                if (copiedBytes - lastReportBytes >= 256 * 1024) {
+                                    lastReportBytes = copiedBytes
+                                    _bundledInitState.value = BundledModelState.Extracting(
+                                        progress = (copiedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0.01f, 0.99f),
+                                        message = "正在释放${task.groupLabel}（${((copiedBytes * 100) / totalBytes).coerceIn(1, 99)}%）…"
+                                    )
+                                }
                             }
                             output.flush()
                         }
@@ -756,14 +776,21 @@ class ModelManager(private val context: Context) {
      */
     private fun chooseInitialSelectionIfUnset(ready: Set<String>) {
         synchronized(selectionLock) {
-            val mode = _mode.value
-            val saved = prefs.getString(selectionKey(mode), null)
-            if (saved != null && availableModels.any { it.id == saved && it.mode == mode }) return
-            val pick = availableModels.firstOrNull { it.id == defaultModelId(mode) && it.id in ready }
-                ?: availableModels.firstOrNull { it.mode == mode && it.id in ready }
+            // If the currently selected model (e.g. from V2/V3) is not installed on disk,
+            // automatically switch to our built-in Parakeet TDT v2 if ready!
+            val current = _selectedModel.value
+            if (current.id in ready) return
+            val parakeet = availableModels.firstOrNull { it.id == DEFAULT_ACCURATE_MODEL_ID && it.id in ready }
+            val pick = parakeet
+                ?: availableModels.firstOrNull { it.mode == _mode.value && it.id in ready }
+                ?: availableModels.firstOrNull { it.id in ready }
                 ?: return
+            _mode.value = pick.mode
             _selectedModel.value = pick
-            prefs.edit().putString(selectionKey(mode), pick.id).apply()
+            prefs.edit()
+                .putString(KEY_MODE, pick.mode.name)
+                .putString(selectionKey(pick.mode), pick.id)
+                .apply()
             refreshChosenModelIds()
         }
         checkCurrentModelStatus()

@@ -144,10 +144,11 @@ class SentenceAssembler(
             "ながら", "ても", "でも", "って", "が", "と", "に", "を", "は", "も", "へ", "や"
         )
 
-        // English words a sentence rarely ends on
+        // English function words/prepositions/conjunctions a sentence rarely ends on
         private val ENGLISH_CONTINUATIONS = setOf(
-            "and", "but", "or", "because", "if", "the", "a", "an",
-            "to", "of", "for", "with", "from", "my", "your"
+            "to", "of", "in", "for", "with", "from", "at", "by", "on", "as", "into", "about",
+            "the", "a", "an", "my", "your", "this", "these", "those",
+            "that", "and", "or", "but", "if", "because", "what", "which", "who", "where", "when", "while"
         )
 
         private val SPLIT_MARKS = setOf('.', '!', '?', '。', '！', '？', '．', '।', '॥', '۔', '؟', ';', '։', '။')
@@ -212,6 +213,9 @@ class SentenceAssembler(
         fun looksComplete(text: String): Boolean {
             val core = text.trim().trimEnd(*CLOSING_MARKS)
             if (core.isEmpty()) return false
+            // Clause protection: even if ASR put a stray '.' after a trailing preposition/conjunction
+            // (e.g. "...get to."), do NOT finalize immediately — wait the +0.6s continuation grace window.
+            if (endsWithEnglishContinuation(core)) return false
             if (core.last() in SENTENCE_PUNCTUATION) return true
             if (hasKana(core) && !looksUnfinished(core)) {
                 return JAPANESE_ENDINGS.any { core.endsWith(it) }
@@ -225,8 +229,43 @@ class SentenceAssembler(
             val last = core.last()
             if (last == ',' || last == '、' || last == '，') return true
             if (hasKana(core)) return JAPANESE_CONTINUATIONS.any { core.endsWith(it) }
-            val lastWord = core.substringAfterLast(' ').lowercase()
+            return endsWithEnglishContinuation(core)
+        }
+
+        private fun endsWithEnglishContinuation(core: String): Boolean {
+            val stripped = core.trimEnd('.', ',', ';', ':', ' ').trimEnd(*CLOSING_MARKS)
+            if (stripped.isEmpty()) return false
+            val lastWord = stripped.substringAfterLast(' ').lowercase()
             return lastWord in ENGLISH_CONTINUATIONS
+        }
+
+        /**
+         * Splits overly long continuous English sentences (> [maxWords] words) at the nearest comma
+         * or semicolon (or midpoint word boundary) so the lower zone never overflows.
+         */
+        fun splitLongClause(text: String, maxWords: Int = 18): List<String> {
+            val trimmed = text.trim()
+            val words = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (words.size <= maxWords) return listOf(trimmed)
+
+            val result = mutableListOf<String>()
+            var remaining = trimmed
+            while (remaining.split(Regex("\\s+")).count { it.isNotEmpty() } > maxWords) {
+                val remWords = remaining.split(Regex("\\s+")).filter { it.isNotEmpty() }
+                // Look for a comma or semicolon between word 6 and maxWords
+                val commaIdx = (minOf(maxWords - 1, remWords.lastIndex) downTo 6).firstOrNull { idx ->
+                    val w = remWords[idx]
+                    w.endsWith(",") || w.endsWith(";") || w.endsWith(":")
+                }
+                val cutAfter = commaIdx ?: (maxWords - 1).coerceAtMost(remWords.lastIndex - 2)
+                if (cutAfter <= 0 || cutAfter >= remWords.lastIndex) break
+                val firstHalf = remWords.subList(0, cutAfter + 1).joinToString(" ").trim()
+                val secondHalf = remWords.subList(cutAfter + 1, remWords.size).joinToString(" ").trim()
+                if (firstHalf.isNotEmpty()) result.add(firstHalf)
+                remaining = secondHalf
+            }
+            if (remaining.isNotEmpty()) result.add(remaining)
+            return result
         }
 
         private fun hasKana(text: String): Boolean = WritingSystem.hasKana(text)

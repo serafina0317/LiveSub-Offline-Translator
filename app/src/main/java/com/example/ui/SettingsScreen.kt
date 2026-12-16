@@ -133,13 +133,26 @@ fun SettingsScreen(
     ) {
         // 1. Speech Recognition & Pacing
         FrostedSettingsCard(title = "听写与语速断句") {
-            LatencyPreference(
-                mode = mode,
-                modelName = model.name,
-                isModelInstalled = model.id in ready,
-                onSelect = { viewModel.setRecognitionMode(it) },
-                onOpenModels = onOpenModels
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (model.id in ready) LumaStatusGreen else LumaTextSecondary)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("内置引擎：Parakeet TDT v2 (English)", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = LumaTextPrimary)
+                    Text(
+                        text = if (model.id in ready) "已就绪 · 500ms 句首防吞词 + 伪流式低延迟刷新" else "正在初始化内置模型…",
+                        fontSize = 11.sp,
+                        color = LumaTextSecondary
+                    )
+                }
+            }
 
             SettingHairline()
 
@@ -171,6 +184,15 @@ fun SettingsScreen(
 
         // 2. Free Multi-Engine Translation (Zero API Key)
         FrostedSettingsCard(title = "翻译引擎（100% 免费免 Key）") {
+            FrostedSwitchRow(
+                title = "底行仅显示英文（说完再出中文）",
+                subtitle = "默认关闭（底行即时用内置离线引擎刷新浅灰中文草稿，定稿后自动用必应锁定高质量译文）",
+                checked = settings.bottomLineEnglishOnly,
+                tag = "toggle_bottom_line_en_only"
+            ) { scope.launch { repo.updateBottomLineEnglishOnly(it) } }
+
+            SettingHairline()
+
             FrostedChoiceGroup(
                 title = "英译中策略",
                 subtitle = if (opusReady) {

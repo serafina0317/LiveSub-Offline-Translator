@@ -55,7 +55,9 @@ class OfflinePhraseRecognizer private constructor(
         // How long recognizing it took; longer than durationSec means the model can't keep up
         val decodeSec: Float = 0f,
         // Cut while the speaker kept talking, so its end is not a sentence end
-        val cutMidSpeech: Boolean = false
+        val cutMidSpeech: Boolean = false,
+        // True when produced by ~720ms pseudo-streaming live preview while speaker is still talking
+        val isDraft: Boolean = false
     )
 
     private class Piece(val samples: FloatArray, val cutMidSpeech: Boolean, val epoch: Int)
@@ -86,6 +88,9 @@ class OfflinePhraseRecognizer private constructor(
 
     // Background recognition: pieces waiting, results ready, and pieces not yet finished
     private val waiting = LinkedBlockingDeque<Piece>()
+    // Conflated single-slot snapshot for ~720ms pseudo-streaming live decoding (never builds a backlog)
+    private val pendingLiveSnapshot = java.util.concurrent.atomic.AtomicReference<Pair<FloatArray, Int>?>(null)
+    private var lastLivePreviewAtSample = -1L
     private val results = ConcurrentLinkedQueue<Phrase>()
     private val unfinished = AtomicInteger(0)
     private val skipped = AtomicInteger(0)
@@ -138,6 +143,8 @@ class OfflinePhraseRecognizer private constructor(
         quietRun = 0
         bestGapRun = 0
         bestGapMiddle = -1L
+        lastLivePreviewAtSample = -1L
+        pendingLiveSnapshot.set(null)
         // The next capture may be another video or speaker
         timing.resetRhythm()
         // Called from the capture thread, which is interrupted when capture ends: keep waiting
@@ -241,6 +248,20 @@ class OfflinePhraseRecognizer private constructor(
             val atWordGap = bestGapRun >= WORD_GAP_WINDOWS
             cutAt(if (atWordGap) bestGapMiddle else now, cutMidSpeech = true,
                 reason = if (atWordGap) "longest word gap" else "no gap found")
+            return
+        }
+
+        // Pseudo-streaming live preview: every ~720ms while speaking, snapshot current buffer
+        // into the single-slot conflated reference so bottom-line English updates at ~1s latency.
+        val speechSamplesSoFar = now - pieceStart
+        if (speechSamplesSoFar >= LIVE_PREVIEW_MIN_SAMPLES &&
+            (lastLivePreviewAtSample < pieceStart || now - lastLivePreviewAtSample >= LIVE_PREVIEW_INTERVAL_SAMPLES)
+        ) {
+            lastLivePreviewAtSample = now
+            val snapshot = copyRecent(pieceStart, now)
+            if (snapshot.size >= LIVE_PREVIEW_MIN_SAMPLES) {
+                pendingLiveSnapshot.set(snapshot to pieceEpoch.get())
+            }
         }
     }
 
@@ -248,6 +269,8 @@ class OfflinePhraseRecognizer private constructor(
         Log.d(TAG, "Cut a ${"%.1f".format((position - pieceStart) / SAMPLE_RATE.toFloat())} s piece at $reason " +
             "(break ${"%.2f".format(timing.sentenceBreakSec)} s, longest piece ${"%.1f".format(timing.maxPieceSec)} s, " +
             "speed ${"%.2f".format(timing.speed)})")
+        pendingLiveSnapshot.set(null)
+        lastLivePreviewAtSample = -1L
         enqueue(copyRecent(pieceStart, position), cutMidSpeech)
         lastCut = position
         pieceStart = position
@@ -280,6 +303,8 @@ class OfflinePhraseRecognizer private constructor(
             quietRun = 0
             bestGapRun = 0
             bestGapMiddle = -1L
+            lastLivePreviewAtSample = -1L
+            pendingLiveSnapshot.set(null)
         }
     }
 
@@ -299,27 +324,52 @@ class OfflinePhraseRecognizer private constructor(
 
     private fun recognizeLoop() {
         while (!closed) {
-            val piece = try {
-                waiting.pollFirst(200, TimeUnit.MILLISECONDS)
-            } catch (_: InterruptedException) {
-                null
-            } ?: continue
-            val started = SystemClock.elapsedRealtime()
-            try {
-                decode(piece.samples, piece.cutMidSpeech)?.let { phrase ->
-                    if (piece.epoch == pieceEpoch.get()) {
-                        results.add(phrase)
-                    } else {
-                        Log.w(TAG, "Dropped a piece recognized after Stop stopped waiting for it")
+            // Always prioritize finalized pieces over live preview snapshots
+            val piece = waiting.pollFirst()
+            if (piece != null) {
+                val started = SystemClock.elapsedRealtime()
+                try {
+                    decode(piece.samples, piece.cutMidSpeech, isDraft = false)?.let { phrase ->
+                        if (piece.epoch == pieceEpoch.get()) {
+                            results.add(phrase)
+                        } else {
+                            Log.w(TAG, "Dropped a piece recognized after Stop stopped waiting for it")
+                        }
+                    }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Recognizing a piece failed", t)
+                } finally {
+                    timing.recordDecode(piece.samples.size / SAMPLE_RATE.toFloat(), (SystemClock.elapsedRealtime() - started) / 1000f)
+                    unfinished.decrementAndGet()
+                }
+                continue
+            }
+
+            // No finalized piece waiting: decode the latest conflated live snapshot if available
+            val live = pendingLiveSnapshot.getAndSet(null)
+            if (live != null) {
+                val (samples, epoch) = live
+                if (epoch == pieceEpoch.get()) {
+                    try {
+                        decode(samples, cutMidSpeech = false, isDraft = true)?.let { phrase ->
+                            if (epoch == pieceEpoch.get()) {
+                                results.add(phrase)
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Live preview decode error: ${t.message}")
                     }
                 }
-            } catch (t: Throwable) {
-                // Nothing may escape this thread: an uncaught exception would crash the app
-                Log.e(TAG, "Recognizing a piece failed", t)
-            } finally {
-                // Every piece counts toward the model's speed, also ones with no words in them
-                timing.recordDecode(piece.samples.size / SAMPLE_RATE.toFloat(), (SystemClock.elapsedRealtime() - started) / 1000f)
-                unfinished.decrementAndGet()
+                continue
+            }
+
+            // Idle wait (short 80ms poll so new live snapshots start decoding immediately)
+            try {
+                val nextPiece = waiting.pollFirst(80, TimeUnit.MILLISECONDS)
+                if (nextPiece != null) {
+                    waiting.addFirst(nextPiece)
+                }
+            } catch (_: InterruptedException) {
             }
         }
     }
@@ -366,7 +416,7 @@ class OfflinePhraseRecognizer private constructor(
     }
 
     /** Runs on the recognizer thread. */
-    private fun decode(samples: FloatArray, cutMidSpeech: Boolean): Phrase? {
+    private fun decode(samples: FloatArray, cutMidSpeech: Boolean, isDraft: Boolean = false): Phrase? {
         if (samples.size < MIN_PHRASE_SAMPLES) return null
         val started = SystemClock.elapsedRealtime()
         val stream = recognizer.createStream()
@@ -381,10 +431,12 @@ class OfflinePhraseRecognizer private constructor(
             val language = normalizeLanguageTag(result.lang)
             val isSpeech = isSpeechResult(text, result.event)
             val elapsedMs = SystemClock.elapsedRealtime() - started
-            Log.d(TAG, "Phrase (${"%.1f".format(durationSec)} s audio${if (cutMidSpeech) ", cut" else ""}, $elapsedMs ms, " +
-                "lang=$language event=${result.event}): $text")
+            if (!isDraft) {
+                Log.d(TAG, "Phrase (${"%.1f".format(durationSec)} s audio${if (cutMidSpeech) ", cut" else ""}, $elapsedMs ms, " +
+                    "lang=$language event=${result.event}): $text")
+            }
             if (text.isEmpty()) return null
-            return Phrase(text, language, isSpeech, durationSec, elapsedMs / 1000f, cutMidSpeech)
+            return Phrase(text, language, isSpeech, durationSec, elapsedMs / 1000f, cutMidSpeech, isDraft)
         } catch (t: Throwable) {
             Log.e(TAG, "Offline recognition failed", t)
             return null
@@ -409,10 +461,14 @@ class OfflinePhraseRecognizer private constructor(
         private const val MIN_PHRASE_SAMPLES = SAMPLE_RATE / 4
 
         // Speech detector tuning for English video subtitles:
-        // 0.85s default silence prevents dramatic movie pauses from chopping sentences in half.
+        // Lower speech onset threshold + 500ms pre-roll prevents swallowing initial words ("Can", "Is", "The").
         private const val VAD_MIN_SILENCE_SEC = 0.85f
-        private const val VAD_MIN_SPEECH_SEC = 0.20f
-        private const val VAD_MAX_SPEECH_SEC = 9f
+        private const val VAD_MIN_SPEECH_SEC = 0.16f
+        private const val VAD_MAX_SPEECH_SEC = 8.0f
+
+        // Pseudo-streaming live preview cadence (~720ms interval, min 480ms audio)
+        private const val LIVE_PREVIEW_INTERVAL_SAMPLES = (SAMPLE_RATE * 0.72f).toInt()
+        private const val LIVE_PREVIEW_MIN_SAMPLES = (SAMPLE_RATE * 0.48f).toInt()
 
         // Speech is sent piece by piece. Quiet = below GAP_LEVEL of the speech's usual loudness.
         // A sentence break or the longest piece (both from PieceTiming) ends a piece, once it is
@@ -432,9 +488,9 @@ class OfflinePhraseRecognizer private constructor(
         private const val FLUSH_WAIT_MS = 15_000L
         private const val RELEASE_WAIT_MS = 60_000L
 
-        // Pre-roll ring buffer lead-in before each detected speech onset: ~420 ms (350–450 ms)
+        // Pre-roll ring buffer lead-in before each detected speech onset: 500 ms
         // so soft initial English words like "Can", "Is", "The" are never swallowed.
-        private const val LEAD_IN_SAMPLES = (SAMPLE_RATE * 0.42f).toInt()
+        private const val LEAD_IN_SAMPLES = (SAMPLE_RATE * 0.50f).toInt()
         // Enough for the longest phrase plus its lead-in and the pause after it
         private const val RECENT_SAMPLES = SAMPLE_RATE * 14
 
@@ -481,7 +537,7 @@ class OfflinePhraseRecognizer private constructor(
                 config = VadModelConfig(
                     sileroVadModelConfig = SileroVadModelConfig(
                         model = vadFile.absolutePath,
-                        threshold = 0.45f,
+                        threshold = 0.35f,
                         minSilenceDuration = minSilenceSec.coerceIn(0.45f, 2.0f),
                         minSpeechDuration = VAD_MIN_SPEECH_SEC,
                         windowSize = VAD_WINDOW,

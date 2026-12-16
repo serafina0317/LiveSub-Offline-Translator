@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -70,6 +71,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
@@ -128,10 +132,8 @@ fun SubtitleOverlay(
     onResizeWidth: (dx: Float) -> Unit,
     onResizeEnd: () -> Unit,
     onControlsVisibilityChanged: (visible: Boolean, controlsHeightPx: Int) -> Unit,
+    onOpenSettingsModal: () -> Unit = {},
     onToggleClickThroughLock: (Boolean) -> Unit = {},
-    onRecognitionModeChanged: (isAccuracyMode: Boolean) -> Unit = {},
-    onNoiseReductionChanged: (enabled: Boolean) -> Unit = {},
-    onTranslationEngineChanged: (TranslationEngineType) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -139,7 +141,6 @@ fun SubtitleOverlay(
 
     // Default clean cinema view: controls hidden until user double-taps
     var controlsVisible by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
     var headerHeightPx by remember { mutableIntStateOf(0) }
     var copyToastText by remember { mutableStateOf<String?>(null) }
 
@@ -149,9 +150,9 @@ fun SubtitleOverlay(
     val currentOnResizeWidth by rememberUpdatedState(onResizeWidth)
     val currentOnResizeEnd by rememberUpdatedState(onResizeEnd)
 
-    // Auto-hide the control guide frame after 6s of inactivity when settings modal is closed
-    LaunchedEffect(controlsVisible, showSettings) {
-        if (controlsVisible && !showSettings) {
+    // Auto-hide the control guide frame after 6s of inactivity
+    LaunchedEffect(controlsVisible) {
+        if (controlsVisible) {
             delay(CONTROLS_AUTO_HIDE_MS)
             currentOnControlsChanged(false, headerHeightPx)
             controlsVisible = false
@@ -170,7 +171,6 @@ fun SubtitleOverlay(
         val visible = !controlsVisible
         currentOnControlsChanged(visible, headerHeightPx)
         controlsVisible = visible
-        if (!visible) showSettings = false
     }
 
     fun copyEnglishText(english: String) {
@@ -185,7 +185,7 @@ fun SubtitleOverlay(
     val bgAlpha = settings.opacity.coerceIn(0.0f, 0.9f)
     val bgColor = if (bgAlpha <= 0.005f) Color.Transparent else Color(settings.backgroundColorArgb).copy(alpha = bgAlpha)
     val borderModifier = when {
-        controlsVisible && !showSettings -> Modifier.border(0.8.dp, LumaIceMistAccent.copy(alpha = 0.45f), shape)
+        controlsVisible -> Modifier.border(0.8.dp, LumaIceMistAccent.copy(alpha = 0.50f), shape)
         settings.showBorder -> Modifier.border(0.8.dp, Color(settings.borderColorArgb), shape)
         else -> Modifier
     }
@@ -196,130 +196,113 @@ fun SubtitleOverlay(
             .padding(4.dp)
             .testTag("floating_subtitle_window")
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Subtitle display container (tightly hugs bilingual text, completely transparent by default)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(shape)
-                    .background(bgColor)
-                    .then(borderModifier)
-                    .pointerInput(isLocked) {
-                        if (!isLocked) {
-                            detectTapGestures(onDoubleTap = { toggleControls() })
-                        }
+        // Subtitle display container (tightly hugs bilingual text, completely transparent by default)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(bgColor)
+                .then(borderModifier)
+                .pointerInput(isLocked) {
+                    if (!isLocked) {
+                        detectTapGestures(onDoubleTap = { toggleControls() })
                     }
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    if (controlsVisible && !isLocked) {
-                        MinimalControlStrip(
-                            isListening = isListening,
-                            isPaused = settings.isPaused,
-                            isSettingsOpen = showSettings,
-                            onToggleSettings = { showSettings = !showSettings },
-                            modifier = Modifier
-                                .onSizeChanged { headerHeightPx = it.height }
-                                .pointerInput(Unit) {
-                                    detectDragGestures(
-                                        onDragEnd = { currentOnMoveEnd() },
-                                        onDrag = { change, drag ->
-                                            change.consume()
-                                            currentOnMove(drag.x, drag.y)
-                                        }
-                                    )
-                                }
-                        )
-                    }
-
-                    DualZoneSubtitleContent(
-                        subtitles = subtitles,
-                        partialText = partialText,
-                        isListening = isListening,
-                        settings = settings,
-                        isLocked = isLocked,
-                        onDoubleTap = { toggleControls() },
-                        onLongPressEnglish = { copyEnglishText(it) },
-                        onMove = { dx, dy -> currentOnMove(dx, dy) },
-                        onMoveEnd = { currentOnMoveEnd() },
-                        modifier = Modifier.padding(
-                            horizontal = 10.dp,
-                            vertical = if (controlsVisible) 4.dp else 6.dp
-                        )
-                    )
                 }
-
-                // Minimal width resize grip only visible when user double-tapped to reveal controls
-                if (controlsVisible && !isLocked && !showSettings) {
-                    Box(
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (controlsVisible && !isLocked) {
+                    MinimalControlStrip(
+                        isListening = isListening,
+                        isPaused = settings.isPaused,
+                        onOpenSettings = {
+                            controlsVisible = false
+                            currentOnControlsChanged(false, headerHeightPx)
+                            onOpenSettingsModal()
+                        },
+                        onClose = onClose,
                         modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .size(28.dp)
+                            .onSizeChanged { headerHeightPx = it.height }
                             .pointerInput(Unit) {
                                 detectDragGestures(
-                                    onDragEnd = { currentOnResizeEnd() },
+                                    onDragEnd = { currentOnMoveEnd() },
                                     onDrag = { change, drag ->
                                         change.consume()
-                                        currentOnResizeWidth(drag.x)
+                                        currentOnMove(drag.x, drag.y)
                                     }
                                 )
                             }
-                            .testTag("overlay_resize_grip"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.OpenInFull,
-                            contentDescription = "调整悬浮窗宽度",
-                            tint = LumaIceMistAccent.copy(alpha = 0.7f),
-                            modifier = Modifier
-                                .size(14.dp)
-                                .graphicsLayer { rotationZ = 90f }
-                        )
-                    }
+                    )
                 }
 
-                // Minimal copy toast pill
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = copyToastText != null,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
+                DualZoneSubtitleContent(
+                    subtitles = subtitles,
+                    partialText = partialText,
+                    isListening = isListening,
+                    settings = settings,
+                    isLocked = isLocked,
+                    onDoubleTap = { toggleControls() },
+                    onLongPressEnglish = { copyEnglishText(it) },
+                    onMove = { dx, dy -> currentOnMove(dx, dy) },
+                    onMoveEnd = { currentOnMoveEnd() },
+                    modifier = Modifier.padding(
+                        horizontal = 10.dp,
+                        vertical = if (controlsVisible) 4.dp else 6.dp
+                    )
+                )
+            }
+
+            // Minimal width resize grip only visible when user double-tapped to reveal controls
+            if (controlsVisible && !isLocked) {
+                Box(
                     modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 4.dp)
+                        .align(Alignment.BottomEnd)
+                        .size(28.dp)
+                        .pointerInput(Unit) {
+                            detectDragGestures(
+                                onDragEnd = { currentOnResizeEnd() },
+                                onDrag = { change, drag ->
+                                    change.consume()
+                                    currentOnResizeWidth(drag.x)
+                                }
+                            )
+                        }
+                        .testTag("overlay_resize_grip"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
+                    Icon(
+                        imageVector = Icons.Default.OpenInFull,
+                        contentDescription = "调整悬浮窗宽度",
+                        tint = LumaIceMistAccent.copy(alpha = 0.7f),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(LumaFrostedSurface)
-                            .border(0.5.dp, LumaHairline, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = copyToastText.orEmpty(),
-                            fontSize = 11.sp,
-                            color = LumaIceMistAccent,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
+                            .size(14.dp)
+                            .graphicsLayer { rotationZ = 90f }
+                    )
                 }
             }
 
-            // Independent centered frosted mist-blue settings modal (replaces V2 white/purple sheet)
-            AnimatedVisibility(visible = controlsVisible && showSettings && !isLocked) {
-                FrostedOverlaySettingsModal(
-                    settings = settings,
-                    onSettingsChanged = onSettingsChanged,
-                    onRecognitionModeChanged = onRecognitionModeChanged,
-                    onNoiseReductionChanged = onNoiseReductionChanged,
-                    onTranslationEngineChanged = onTranslationEngineChanged,
-                    onLockClickThrough = {
-                        showSettings = false
-                        controlsVisible = false
-                        onToggleClickThroughLock(true)
-                    },
-                    onDismiss = { showSettings = false },
-                    onClose = onClose,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
+            // Minimal copy toast pill (explicit top-level AnimatedVisibility)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = copyToastText != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(LumaFrostedSurface)
+                        .border(0.5.dp, LumaHairline, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = copyToastText.orEmpty(),
+                        fontSize = 11.sp,
+                        color = LumaIceMistAccent,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
     }
@@ -329,8 +312,8 @@ fun SubtitleOverlay(
 private fun MinimalControlStrip(
     isListening: Boolean,
     isPaused: Boolean,
-    isSettingsOpen: Boolean,
-    onToggleSettings: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val statusColor = when {
@@ -341,14 +324,14 @@ private fun MinimalControlStrip(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(Color(0xCC141E2B))
+            .background(Color(0xD91B2836))
             .padding(horizontal = 8.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
             imageVector = Icons.Default.DragIndicator,
             contentDescription = null,
-            tint = LumaIceMistAccent.copy(alpha = 0.55f),
+            tint = LumaIceMistAccent.copy(alpha = 0.65f),
             modifier = Modifier.size(14.dp)
         )
         Spacer(modifier = Modifier.width(4.dp))
@@ -360,13 +343,13 @@ private fun MinimalControlStrip(
         )
         Spacer(modifier = Modifier.width(6.dp))
         Text(
-            text = if (isPaused) "LumaSub · 已暂停" else "LumaSub · 拖动定位 · 双击收起",
+            text = if (isPaused) "LumaSub · 已暂停" else "LumaSub · 拖动定位",
             fontSize = 10.sp,
             color = LumaTextSecondary,
             modifier = Modifier.weight(1f)
         )
         IconButton(
-            onClick = onToggleSettings,
+            onClick = onOpenSettings,
             modifier = Modifier
                 .size(28.dp)
                 .testTag("adjust_subtitle_style_button")
@@ -374,7 +357,20 @@ private fun MinimalControlStrip(
             Icon(
                 imageVector = Icons.Default.Settings,
                 contentDescription = "字幕设置",
-                tint = if (isSettingsOpen) LumaIceMistAccent else LumaTextPrimary.copy(alpha = 0.85f),
+                tint = LumaTextPrimary.copy(alpha = 0.9f),
+                modifier = Modifier.size(16.dp)
+            )
+        }
+        IconButton(
+            onClick = onClose,
+            modifier = Modifier
+                .size(28.dp)
+                .testTag("close_subtitle_strip_button")
+        ) {
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "关闭字幕",
+                tint = LumaTextPrimary.copy(alpha = 0.9f),
                 modifier = Modifier.size(16.dp)
             )
         }
@@ -513,12 +509,14 @@ private fun DualZoneSubtitleContent(
         )
     )
 
+    // Generous upper-zone height with vertical padding so the latest finalized sentence (EN + ZH)
+    // is ALWAYS 100% visible without clipping the top half of English letters.
     val density = LocalDensity.current
     val upperZoneHeight: Dp = with(density) {
         when (settings.displayMode) {
-            SubtitleDisplayMode.BILINGUAL -> (enLineHeight.toDp() * 1.85f) + (zhLineHeight.toDp() * 1.55f) + 6.dp
-            SubtitleDisplayMode.ENGLISH_ONLY -> (enLineHeight.toDp() * 2.0f) + 4.dp
-            SubtitleDisplayMode.CHINESE_ONLY -> (zhLineHeight.toDp() * 2.0f) + 4.dp
+            SubtitleDisplayMode.BILINGUAL -> (enLineHeight.toDp() * 2.25f) + (zhLineHeight.toDp() * 2.0f) + 16.dp
+            SubtitleDisplayMode.ENGLISH_ONLY -> (enLineHeight.toDp() * 2.35f) + 12.dp
+            SubtitleDisplayMode.CHINESE_ONLY -> (zhLineHeight.toDp() * 2.35f) + 12.dp
         }
     }
 
@@ -606,7 +604,7 @@ private fun DualZoneSubtitleContent(
                     .testTag("floating_translated_subtitle_text")
             ) {
                 val showEn = settings.displayMode != SubtitleDisplayMode.CHINESE_ONLY
-                val showZh = settings.displayMode != SubtitleDisplayMode.ENGLISH_ONLY
+                val showZh = settings.displayMode != SubtitleDisplayMode.ENGLISH_ONLY && !settings.bottomLineEnglishOnly
 
                 if (showEn && effectiveLiveOriginal.isNotEmpty()) {
                     Text(
@@ -656,34 +654,41 @@ private fun HistoryZone(
     val listState = rememberLazyListState()
     val isDragging by listState.interactionSource.collectIsDraggedAsState()
     var isUserScrollingHistory by remember { mutableStateOf(false) }
-    var userTouchedList by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
-    // Track ONLY genuine user finger drags
+    // Strictly track ONLY genuine user upward drag gestures via NestedScrollConnection.
+    // New finalized sentences appended to the list NEVER set isUserScrollingHistory = true.
+    val userScrollDetector = remember(listState) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput) {
+                    // In reverseLayout = true, dragging finger DOWN (available.y > 0) scrolls UP into older history
+                    if (available.y > 4f) {
+                        isUserScrollingHistory = true
+                    } else if (available.y < -4f && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= 12) {
+                        isUserScrollingHistory = false
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
+    // Also auto-resume following if user drags all the way back to the newest sentence
     LaunchedEffect(isDragging) {
-        if (isDragging) {
-            userTouchedList = true
-        } else if (userTouchedList) {
-            // Finger lifted: check if user actually scrolled up into older history
-            isUserScrollingHistory =
-                listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 16
-            userTouchedList = false
+        if (!isDragging && isUserScrollingHistory &&
+            listState.firstVisibleItemIndex == 0 &&
+            listState.firstVisibleItemScrollOffset <= 12
+        ) {
+            isUserScrollingHistory = false
         }
     }
 
-    // While dragging, immediately show "回到实时" as soon as user pulls up past item 0
-    LaunchedEffect(isDragging, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) {
-        if (isDragging) {
-            isUserScrollingHistory =
-                listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 16
-        }
-    }
-
-    // Always follow new subtitles when user is NOT browsing history
+    // Always unconditionally scroll to newest sentence when user is NOT browsing history
     val newestId = newestFirst.firstOrNull()?.id
     LaunchedEffect(newestId, newestFirst.size, isUserScrollingHistory) {
         if (!isUserScrollingHistory && newestId != null) {
-            listState.scrollToItem(0)
+            listState.scrollToItem(0, 0)
         }
     }
 
@@ -695,11 +700,13 @@ private fun HistoryZone(
             .fillMaxWidth()
             .height(boxHeight)
             .clipToBounds()
+            .nestedScroll(userScrollDetector)
     ) {
         LazyColumn(
             state = listState,
             reverseLayout = true,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(boxHeight)
@@ -802,15 +809,15 @@ private fun displayableText(raw: String): String? {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FrostedOverlaySettingsModal(
+fun FrostedOverlaySettingsModal(
     settings: OverlaySettings,
     onSettingsChanged: (OverlaySettings) -> Unit,
-    onRecognitionModeChanged: (Boolean) -> Unit,
-    onNoiseReductionChanged: (Boolean) -> Unit,
-    onTranslationEngineChanged: (TranslationEngineType) -> Unit,
-    onLockClickThrough: () -> Unit,
-    onDismiss: () -> Unit,
-    onClose: () -> Unit,
+    onBottomLineEnglishOnlyChanged: (Boolean) -> Unit = {},
+    onNoiseReductionChanged: (Boolean) -> Unit = {},
+    onTranslationEngineChanged: (TranslationEngineType) -> Unit = {},
+    onLockClickThrough: () -> Unit = {},
+    onDismiss: () -> Unit = {},
+    onClose: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val enSize = settings.fontSizeSp.coerceIn(12f, 30f)
@@ -1007,24 +1014,15 @@ private fun FrostedOverlaySettingsModal(
 
         HairlineDivider()
 
-        // Speech mode & translation engine & denoiser
-        ModalRow(label = "听写模式") {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                LumaPill(
-                    text = "高精短句",
-                    selected = settings.isAccuracyMode,
-                    tag = "recognition_mode_accuracy_button"
-                ) {
-                    if (!settings.isAccuracyMode) onRecognitionModeChanged(true)
+        // Dual-stage translation & denoiser controls
+        ModalRow(label = "底行仅显示英文（说完再出中文）") {
+            LumaSwitch(
+                checked = settings.bottomLineEnglishOnly,
+                onCheckedChange = { enabled ->
+                    onSettingsChanged(settings.copy(bottomLineEnglishOnly = enabled))
+                    onBottomLineEnglishOnlyChanged(enabled)
                 }
-                LumaPill(
-                    text = "流式同步",
-                    selected = !settings.isAccuracyMode,
-                    tag = "recognition_mode_speed_button"
-                ) {
-                    if (settings.isAccuracyMode) onRecognitionModeChanged(false)
-                }
-            }
+            )
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

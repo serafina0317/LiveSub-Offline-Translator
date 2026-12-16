@@ -138,9 +138,10 @@ class SpeechRecognizerEngine(
 
     // Holds finished pieces until the sentence looks complete, so whole sentences are translated
     private val sentenceAssembler = SentenceAssembler()
-    // Accuracy mode: phrases come with punctuation, so most complete at once; the waits only
-    // matter for a phrase cut at a comma or without punctuation
-    private val phraseAssembler = SentenceAssembler(pauseMs = 600L, continuationPauseMs = 1_200L)
+    // Accuracy mode: phrases come with punctuation; extra +600ms grace for unfinished clauses
+    private val phraseAssembler = SentenceAssembler(pauseMs = 550L, continuationPauseMs = 1_200L)
+    // Tracks completed sentences already split & archived to upper zone during pseudo-streaming
+    private val archivedDraftSentences = mutableListOf<String>()
     var joinSentencePieces: Boolean
         get() = sentenceAssembler.isEnabled
         set(value) {
@@ -578,6 +579,7 @@ class SpeechRecognizerEngine(
         currentRawDraft = ""
         sentenceAssembler.clear()
         phraseAssembler.clear()
+        archivedDraftSentences.clear()
         noiseTextFilter.reset()
         audioFeedingStarted = false
         utteranceSpeechStartMs = 0L
@@ -858,8 +860,12 @@ class SpeechRecognizerEngine(
             val phrases = phraseRecognizer.accept(samples)
             val now = SystemClock.elapsedRealtime()
             phrases.forEach {
-                _isFallingBehind.value = slowModelWatch.record(it.durationSec, it.decodeSec)
-                handlePhrase(it, now)
+                if (it.isDraft) {
+                    handleDraftPhrase(it)
+                } else {
+                    _isFallingBehind.value = slowModelWatch.record(it.durationSec, it.decodeSec)
+                    handlePhrase(it, now)
+                }
             }
             // Pieces were skipped because the model is slower than the speech
             if (phraseRecognizer.takeSkippedCount() > 0) _isFallingBehind.value = true
@@ -874,6 +880,45 @@ class SpeechRecognizerEngine(
         }
     }
 
+    /**
+     * Must hold [recognizerLock]. Handles ~720ms pseudo-streaming live drafts from Parakeet TDT v2.
+     * Strictly isolates upper (finalized) and lower (current live) zones: if the live text already
+     * contains a completed sentence A followed by the start of sentence A+1, sentence A is archived
+     * immediately into the upper zone while the lower zone keeps ONLY A+1.
+     */
+    private fun handleDraftPhrase(phrase: OfflinePhraseRecognizer.Phrase) {
+        if (!phrase.isSpeech || !SpeechValidator.isGenuineSpeech(phrase.text)) return
+        val filtered = noiseTextFilter.filter(phrase.text, learn = false) ?: return
+        val parts = SentenceAssembler.splitSentences(filtered)
+        if (parts.isEmpty()) return
+
+        if (parts.size > 1) {
+            for (completed in parts.dropLast(1)) {
+                val norm = normalizeForArchiveMatch(completed)
+                if (norm.isNotEmpty() && archivedDraftSentences.none { it == norm }) {
+                    archivedDraftSentences.add(norm)
+                    val finalId = currentUtteranceId
+                    currentUtteranceId = utteranceEpochCounter.incrementAndGet()
+                    emitFinalUtterance(completed, finalId, phrase.language)
+                }
+            }
+        }
+
+        val activeTail = parts.last().trim()
+        val combined = if (phraseAssembler.pendingText().isNotBlank()) {
+            joinFragments(phraseAssembler.pendingText(), activeTail)
+        } else {
+            activeTail
+        }
+        if (combined.isNotBlank() && combined != _partialTextFlow.value) {
+            _partialTextFlow.value = combined
+            emitPartialUtterance(combined, currentUtteranceId, phrase.language)
+        }
+    }
+
+    private fun normalizeForArchiveMatch(text: String): String =
+        text.lowercase(java.util.Locale.US).replace(Regex("[^a-z0-9\\s]"), "").replace(Regex("\\s+"), " ").trim()
+
     /** Must hold [recognizerLock]. */
     private fun handlePhrase(phrase: OfflinePhraseRecognizer.Phrase, now: Long) {
         if (!phrase.isSpeech) {
@@ -886,19 +931,22 @@ class SpeechRecognizerEngine(
             Log.d(TAG, "Dropped likely music/noise text: ${phrase.text}")
             return
         }
-        // A piece cut while the speaker kept talking: its full stop is the model's guess, not
-        // the end of the sentence, so it must not end the sentence
         val piece = if (phrase.cutMidSpeech) trimCutPieceEnding(text) else text
         if (piece.isBlank()) return
-        // Each sentence in the piece becomes its own subtitle (line, card and history entry);
-        // an unfinished last part waits for the rest of its sentence. A sentence is translated
-        // from the language most of it was heard in (see SentenceAssembler).
-        for (part in SentenceAssembler.splitSentences(piece)) {
-            // A piece in another writing system (English after Korean) starts its own sentence:
-            // a mixed sentence can only be translated from one of its languages
+
+        val rawParts = SentenceAssembler.splitSentences(piece)
+        val remainingParts = rawParts.filterNot { part ->
+            val norm = normalizeForArchiveMatch(part)
+            norm.isNotEmpty() && archivedDraftSentences.any { it == norm }
+        }
+        archivedDraftSentences.clear()
+
+        // Also split overly long continuous sentences (>18 words) cleanly at the nearest comma/semicolon
+        val finalParts = remainingParts.flatMap { SentenceAssembler.splitLongClause(it, maxWords = 18) }
+        for (part in finalParts) {
             phraseAssembler.breakBefore(part)?.let { waiting ->
                 Log.d(TAG, "Writing system changed: ending the waiting sentence (utteranceId=${waiting.utteranceId}): ${waiting.text}")
-                emitFinalUtterance(waiting.text, waiting.utteranceId, waiting.language)
+                emitFinalUtterance(waiting.text, waiting.utteranceId)
             }
             val utteranceId = currentUtteranceId
             currentUtteranceId = utteranceEpochCounter.incrementAndGet()
@@ -907,8 +955,6 @@ class SpeechRecognizerEngine(
                 emitFinalUtterance(sentence.text, sentence.utteranceId, sentence.language)
                 _partialTextFlow.value = ""
             } else {
-                // Translated right away as a draft, so subtitles show up every few seconds; the
-                // whole sentence replaces it once complete (and only that is saved to history)
                 _partialTextFlow.value = sentence.text
                 emitPartialUtterance(sentence.text, sentence.utteranceId, sentence.language)
             }

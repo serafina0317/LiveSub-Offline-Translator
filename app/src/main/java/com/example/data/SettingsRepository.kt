@@ -43,6 +43,8 @@ data class AppSettings(
     val noiseReduction: Int = com.example.audio.NoiseReduction.OFF.code,
     // Free translation engine code: 0 Smart Auto (Bing + OPUS-MT offline fallback)
     val translationEngine: Int = com.example.translate.TranslationEngineType.SMART_AUTO.code,
+    // When true, bottom live line shows English only until finalized into upper zone
+    val bottomLineEnglishOnly: Boolean = false,
 
     // ---- User: subtitles ----
     val subtitleLingerTimeSeconds: Float = 0.0f, // 0 = keep on screen
@@ -92,6 +94,7 @@ class SettingsRepository(context: Context) {
         val KEY_QUIET_BOOST = booleanPreferencesKey("pref_quiet_voice_boost")
         val KEY_NOISE_REDUCTION = intPreferencesKey("pref_noise_reduction")
         val KEY_TRANSLATION_ENGINE = intPreferencesKey("pref_translation_engine")
+        val KEY_BOTTOM_LINE_EN_ONLY = booleanPreferencesKey("pref_bottom_line_en_only")
         val KEY_NO_SPEECH_RESTART = floatPreferencesKey("pref_no_speech_restart")
         val KEY_MIN_SENTENCE = floatPreferencesKey("pref_min_sentence_length")
         val KEY_SINGLE_CHAR_MODE = intPreferencesKey("pref_single_char_mode")
@@ -151,6 +154,7 @@ class SettingsRepository(context: Context) {
             isDebugAudioRecordingEnabled = preferences[PreferencesKeys.KEY_DEBUG_RECORD] ?: d.isDebugAudioRecordingEnabled,
             noiseReduction = preferences[PreferencesKeys.KEY_NOISE_REDUCTION] ?: d.noiseReduction,
             translationEngine = preferences[PreferencesKeys.KEY_TRANSLATION_ENGINE] ?: d.translationEngine,
+            bottomLineEnglishOnly = preferences[PreferencesKeys.KEY_BOTTOM_LINE_EN_ONLY] ?: d.bottomLineEnglishOnly,
             subtitleLingerTimeSeconds = preferences[PreferencesKeys.KEY_LINGER_TIME] ?: d.subtitleLingerTimeSeconds,
             overlayOpacity = (preferences[PreferencesKeys.KEY_OPACITY] ?: d.overlayOpacity).coerceIn(0.0f, 0.9f),
             textOpacity = (preferences[PreferencesKeys.KEY_TEXT_OPACITY] ?: d.textOpacity).coerceIn(0.5f, 1.0f),
@@ -203,6 +207,10 @@ class SettingsRepository(context: Context) {
 
     suspend fun updateTranslationEngine(code: Int) {
         appContext.dataStore.edit { it[PreferencesKeys.KEY_TRANSLATION_ENGINE] = code }
+    }
+
+    suspend fun updateBottomLineEnglishOnly(enabled: Boolean) {
+        appContext.dataStore.edit { it[PreferencesKeys.KEY_BOTTOM_LINE_EN_ONLY] = enabled }
     }
 
     suspend fun updateDebugAudioRecording(enabled: Boolean) {
@@ -409,6 +417,7 @@ class SettingsRepository(context: Context) {
             listOf(
                 PreferencesKeys.KEY_NOISE_REDUCTION,
                 PreferencesKeys.KEY_TRANSLATION_ENGINE,
+                PreferencesKeys.KEY_BOTTOM_LINE_EN_ONLY,
                 PreferencesKeys.KEY_LINGER_TIME,
                 PreferencesKeys.KEY_OPACITY,
                 PreferencesKeys.KEY_TEXT_OPACITY,

@@ -29,6 +29,10 @@ android {
     }
   }
 
+  androidResources {
+    noCompress += listOf("onnx", "ort", "bin", "model", "spm", "txt")
+  }
+
   signingConfigs {
     create("release") {
       val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"

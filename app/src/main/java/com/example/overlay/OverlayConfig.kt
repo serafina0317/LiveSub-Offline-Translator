@@ -170,6 +170,8 @@ data class OverlaySettings(
     val widthDp: Int = 0,
     val isAccuracyMode: Boolean = true,
     val isNoiseReductionEnabled: Boolean = false,
+    // When true, bottom live zone shows pure English only; Chinese appears once finalized into upper zone
+    val bottomLineEnglishOnly: Boolean = false,
     val translationEngine: com.example.translate.TranslationEngineType = com.example.translate.TranslationEngineType.SMART_AUTO,
     val rollUpHistory: Int = DEFAULT_ROLL_UP_HISTORY,
     val alignment: SubtitleAlignment = SubtitleAlignment.CENTER

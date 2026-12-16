@@ -34,6 +34,7 @@ import com.example.data.SettingsRepository
 import com.example.service.AudioCaptureService
 import com.example.service.NotificationHelper
 import com.example.translate.SubtitleOrderGate
+import com.example.ui.components.FrostedOverlaySettingsModal
 import com.example.ui.components.SubtitleOverlay
 import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.CoroutineScope
@@ -79,6 +80,8 @@ class FloatingSubtitleService : Service() {
     private var windowManager: WindowManager? = null
     private var overlayRootView: View? = null
     private var layoutParams: WindowManager.LayoutParams? = null
+    // Independent centered WindowManager view for the floating settings modal (never shifts subtitle bar!)
+    private var settingsOverlayView: View? = null
     private var overlayLifecycleOwner: OverlayLifecycleOwner? = null
 
     private val serviceScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
@@ -267,44 +270,10 @@ class FloatingSubtitleService : Service() {
                     partialText = partialText,
                     isListening = isListening,
                     settings = settings,
-                    onSettingsChanged = { newSettings ->
-                        updateSettings(newSettings)
-                        settingsSaveJob?.cancel()
-                        settingsSaveJob = settingsSaveScope.launch {
-                            delay(SETTINGS_SAVE_DELAY_MS)
-                            try {
-                                SettingsRepository(applicationContext).updateOverlaySettings(
-                                    fontSizeSp = newSettings.fontSizeSp,
-                                    opacity = newSettings.opacity,
-                                    maxLines = newSettings.maxSubtitleLines,
-                                    showOriginal = newSettings.showOriginal,
-                                    lingerSeconds = newSettings.lingerTimeSeconds,
-                                    textShadow = newSettings.isTextOutlineShadowEnabled,
-                                    textShadowRadius = newSettings.textShadowRadius,
-                                    styleCode = newSettings.style.code,
-                                    rollUpHistory = newSettings.rollUpHistory,
-                                    alignmentCode = newSettings.alignment.code,
-                                    themeName = newSettings.theme.name,
-                                    textOpacity = newSettings.textOpacity,
-                                    displayModeCode = newSettings.displayMode.code,
-                                    englishColorArgb = newSettings.englishColorArgb,
-                                    chineseColorArgb = newSettings.chineseColorArgb,
-                                    backgroundColorArgb = newSettings.backgroundColorArgb,
-                                    showBorder = newSettings.showBorder,
-                                    borderColorArgb = newSettings.borderColorArgb
-                                )
-                            } catch (_: Exception) {}
-                        }
-                    },
+                    onSettingsChanged = { newSettings -> persistOverlaySettings(newSettings) },
+                    onOpenSettingsModal = { showSettingsModal() },
                     onToggleClickThroughLock = { locked -> setClickThroughLocked(locked) },
-                    onClose = {
-                        val stopCaptureIntent = Intent(this@FloatingSubtitleService, AudioCaptureService::class.java).apply {
-                            action = AudioCaptureService.ACTION_STOP_CAPTURE
-                        }
-                        startService(stopCaptureIntent)
-                        removeOverlay()
-                        stopSelf()
-                    },
+                    onClose = { stopCaptureAndClose() },
                     onMove = { dx, dy -> moveWindowBy(dx.toInt(), dy.toInt()) },
                     onMoveEnd = {
                         snapWindowToEdges()
@@ -317,17 +286,118 @@ class FloatingSubtitleService : Service() {
                     },
                     onControlsVisibilityChanged = { visible, controlsHeightPx ->
                         moveWindowBy(0, if (visible) -controlsHeightPx else controlsHeightPx)
-                    },
-                    onRecognitionModeChanged = { isAccuracy ->
-                        val targetMode = if (isAccuracy) {
-                            com.example.asr.RecognitionMode.ACCURACY
-                        } else {
-                            com.example.asr.RecognitionMode.SPEED
-                        }
-                        AudioCaptureService.getModelManager(applicationContext).setMode(targetMode)
+                    }
+                )
+            }
+        }
+
+        overlayRootView = composeView
+        composeView.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (bottom - top != oldBottom - oldTop) moveWindowBy(0, 0)
+        }
+
+        try {
+            wm.addView(composeView, params)
+            _isOverlayActive.value = true
+            startObservingTranscripts()
+        } catch (e: Exception) {
+            e.printStackTrace()
+            stopSelf()
+        }
+    }
+
+    private fun persistOverlaySettings(newSettings: OverlaySettings) {
+        updateSettings(newSettings)
+        settingsSaveJob?.cancel()
+        settingsSaveJob = settingsSaveScope.launch {
+            delay(SETTINGS_SAVE_DELAY_MS)
+            try {
+                SettingsRepository(applicationContext).updateOverlaySettings(
+                    fontSizeSp = newSettings.fontSizeSp,
+                    opacity = newSettings.opacity,
+                    maxLines = newSettings.maxSubtitleLines,
+                    showOriginal = newSettings.showOriginal,
+                    lingerSeconds = newSettings.lingerTimeSeconds,
+                    textShadow = newSettings.isTextOutlineShadowEnabled,
+                    textShadowRadius = newSettings.textShadowRadius,
+                    styleCode = newSettings.style.code,
+                    rollUpHistory = newSettings.rollUpHistory,
+                    alignmentCode = newSettings.alignment.code,
+                    themeName = newSettings.theme.name,
+                    textOpacity = newSettings.textOpacity,
+                    displayModeCode = newSettings.displayMode.code,
+                    englishColorArgb = newSettings.englishColorArgb,
+                    chineseColorArgb = newSettings.chineseColorArgb,
+                    backgroundColorArgb = newSettings.backgroundColorArgb,
+                    showBorder = newSettings.showBorder,
+                    borderColorArgb = newSettings.borderColorArgb
+                )
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun stopCaptureAndClose() {
+        dismissSettingsModal()
+        val stopCaptureIntent = Intent(this@FloatingSubtitleService, AudioCaptureService::class.java).apply {
+            action = AudioCaptureService.ACTION_STOP_CAPTURE
+        }
+        startService(stopCaptureIntent)
+        removeOverlay()
+        stopSelf()
+    }
+
+    /**
+     * Opens the frosted settings modal in a completely independent centered WindowManager window,
+     * leaving the subtitle bar's position, size, and saved Portrait/Landscape bounds untouched.
+     */
+    private fun showSettingsModal() {
+        if (settingsOverlayView != null) {
+            dismissSettingsModal()
+            return
+        }
+        val wm = windowManager ?: return
+        val lifecycleOwner = overlayLifecycleOwner ?: return
+
+        val layoutFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val metrics = resources.displayMetrics
+        val modalWidth = (metrics.widthPixels * 0.90f).toInt().coerceAtMost(dpToPx(420))
+        val modalParams = WindowManager.LayoutParams(
+            modalWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            layoutFlag,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER
+        }
+
+        val modalView = ComposeView(this).apply {
+            filterTouchesWhenObscured = true
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindowOrReleasedFromPool)
+        }
+        modalView.setViewTreeLifecycleOwner(lifecycleOwner)
+        modalView.setViewTreeViewModelStoreOwner(lifecycleOwner)
+        modalView.setViewTreeSavedStateRegistryOwner(lifecycleOwner)
+
+        modalView.setContent {
+            MyApplicationTheme {
+                val settings by currentSettings.collectAsStateWithLifecycle()
+                FrostedOverlaySettingsModal(
+                    settings = settings,
+                    onSettingsChanged = { persistOverlaySettings(it) },
+                    onBottomLineEnglishOnlyChanged = { enabled ->
+                        updateSettings(settings.copy(bottomLineEnglishOnly = enabled))
                         settingsSaveScope.launch {
                             try {
-                                AudioCaptureService.getSpeechEngine(applicationContext).initEngine()
+                                SettingsRepository(applicationContext).updateBottomLineEnglishOnly(enabled)
                             } catch (_: Exception) {}
                         }
                     },
@@ -350,23 +420,34 @@ class FloatingSubtitleService : Service() {
                                 SettingsRepository(applicationContext).updateTranslationEngine(engineType.code)
                             } catch (_: Exception) {}
                         }
-                    }
+                    },
+                    onLockClickThrough = {
+                        dismissSettingsModal()
+                        setClickThroughLocked(true)
+                    },
+                    onDismiss = { dismissSettingsModal() },
+                    onClose = { stopCaptureAndClose() }
                 )
             }
         }
 
-        overlayRootView = composeView
-        composeView.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
-            if (bottom - top != oldBottom - oldTop) moveWindowBy(0, 0)
-        }
-
+        settingsOverlayView = modalView
         try {
-            wm.addView(composeView, params)
-            _isOverlayActive.value = true
-            startObservingTranscripts()
+            wm.addView(modalView, modalParams)
         } catch (e: Exception) {
             e.printStackTrace()
-            stopSelf()
+            settingsOverlayView = null
+        }
+    }
+
+    private fun dismissSettingsModal() {
+        try {
+            settingsOverlayView?.let { view ->
+                windowManager?.removeView(view)
+            }
+        } catch (_: Exception) {
+        } finally {
+            settingsOverlayView = null
         }
     }
 
@@ -398,6 +479,7 @@ class FloatingSubtitleService : Service() {
                         style = SubtitleStyle.fromCode(appSettings.subtitleStyle),
                         widthDp = appSettings.overlayWidthDp,
                         isNoiseReductionEnabled = appSettings.noiseReduction != com.example.audio.NoiseReduction.OFF.code,
+                        bottomLineEnglishOnly = appSettings.bottomLineEnglishOnly,
                         translationEngine = com.example.translate.TranslationEngineType.fromCode(appSettings.translationEngine),
                         rollUpHistory = appSettings.rollUpHistory,
                         alignment = SubtitleAlignment.fromCode(appSettings.subtitleAlignment),
@@ -443,6 +525,7 @@ class FloatingSubtitleService : Service() {
     }
 
     private fun removeOverlay() {
+        dismissSettingsModal()
         try {
             overlayRootView?.let { view ->
                 windowManager?.removeView(view)
