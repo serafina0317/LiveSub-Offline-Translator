@@ -52,7 +52,8 @@ object NotificationHelper {
 
     fun buildCaptureNotification(
         context: Context,
-        contentText: String = context.getString(R.string.capture_service_desc)
+        contentText: String = context.getString(R.string.capture_service_desc),
+        isOverlayLocked: Boolean = false
     ): Notification {
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -74,20 +75,50 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(context, CHANNEL_CAPTURE_ID)
+        val builder = NotificationCompat.Builder(context, CHANNEL_CAPTURE_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle(context.getString(R.string.capture_service_running))
-            .setContentText(contentText)
+            .setContentText(
+                if (isOverlayLocked) "悬浮窗已锁定（点击穿透中），点击下方按钮可一键解锁" else contentText
+            )
             .setContentIntent(contentPendingIntent)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
+
+        if (isOverlayLocked) {
+            val unlockIntent = Intent(context, com.example.overlay.FloatingSubtitleService::class.java).apply {
+                action = com.example.overlay.FloatingSubtitleService.ACTION_UNLOCK_OVERLAY
+            }
+            val unlockPendingIntent = PendingIntent.getService(
+                context,
+                2,
+                unlockIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(
+                android.R.drawable.ic_lock_idle_lock,
+                context.getString(R.string.action_unlock_overlay),
+                unlockPendingIntent
+            )
+        }
+
+        return builder
             .addAction(
                 android.R.drawable.ic_media_pause,
                 context.getString(R.string.action_stop),
                 stopPendingIntent
             )
             .build()
+    }
+
+    fun updateCaptureNotification(context: Context, isOverlayLocked: Boolean) {
+        try {
+            val notification = buildCaptureNotification(context, isOverlayLocked = isOverlayLocked)
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_CAPTURE_ID, notification)
+        } catch (_: SecurityException) {
+            // Android 13+ without POST_NOTIFICATIONS permission
+        }
     }
 
     fun showErrorNotification(context: Context, title: String, message: String) {

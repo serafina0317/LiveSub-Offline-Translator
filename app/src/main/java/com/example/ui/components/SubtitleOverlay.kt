@@ -1,20 +1,24 @@
 package com.example.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,7 +39,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -45,7 +48,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -56,7 +61,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,6 +73,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
@@ -81,29 +86,34 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.overlay.BACKGROUND_COLOR_PRESETS
+import com.example.overlay.BORDER_COLOR_PRESETS
+import com.example.overlay.CHINESE_COLOR_PRESETS
+import com.example.overlay.ColorPreset
 import com.example.overlay.DEFAULT_ROLL_UP_HISTORY
+import com.example.overlay.ENGLISH_COLOR_PRESETS
 import com.example.overlay.OverlaySettings
 import com.example.overlay.OverlaySubtitle
-import com.example.overlay.OverlayTheme
 import com.example.overlay.SubtitleAlignment
 import com.example.overlay.SubtitleDisplayMode
+import com.example.translate.TranslationEngineType
+import com.example.ui.theme.LumaBgTop
+import com.example.ui.theme.LumaFrostedSurface
+import com.example.ui.theme.LumaHairline
+import com.example.ui.theme.LumaIceMistAccent
+import com.example.ui.theme.LumaStatusGreen
+import com.example.ui.theme.LumaTextPrimary
+import com.example.ui.theme.LumaTextSecondary
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
 /**
- * Floating bilingual subtitle window drawn over other apps by [FloatingSubtitleService].
- *
- * Dual-zone architecture:
- * - Upper zone (history): vertically scrollable [LazyColumn] defaulting to the height of 1 finalized
- *   sentence ("previous sentence"), retaining at least the latest 50 sentences. Manual upward scrolling
- *   pauses auto-follow and shows a minimal "回到实时" button.
- * - Lower zone (live): pinned to the bottom, streaming English words in real time with throttled
- *   Chinese draft translations below. Once finalized, the sentence smoothly moves into the upper zone.
- *
- * Minimalist surface:
- * - Header only shows drag handle, status indicator, and a single Settings gear icon.
- * - Double-tap anywhere to hide/show the header controls.
+ * LumaSub V3 Floating Subtitle Window:
+ * - Default pure transparent borderless cinema subtitle look (background opacity 0%, no border, soft dark shadow).
+ * - Controls are hidden by default; double-tap reveals a minimal 0.8dp guide frame, drag/resize grip, and single gear icon.
+ * - Independent centered frosted mist-blue settings modal with a live bilingual preview bar.
+ * - Upper zone holds up to 400 ephemeral in-memory sentences (auto-clears on stop/close) with fixed auto-scroll and long-press copy.
  */
 @Composable
 fun SubtitleOverlay(
@@ -118,17 +128,20 @@ fun SubtitleOverlay(
     onResizeWidth: (dx: Float) -> Unit,
     onResizeEnd: () -> Unit,
     onControlsVisibilityChanged: (visible: Boolean, controlsHeightPx: Int) -> Unit,
+    onToggleClickThroughLock: (Boolean) -> Unit = {},
     onRecognitionModeChanged: (isAccuracyMode: Boolean) -> Unit = {},
     onNoiseReductionChanged: (enabled: Boolean) -> Unit = {},
-    onTranslationEngineChanged: (com.example.translate.TranslationEngineType) -> Unit = {},
+    onTranslationEngineChanged: (TranslationEngineType) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val theme = settings.theme
+    val context = LocalContext.current
     val isLocked = settings.isLocked
 
-    var controlsVisible by remember { mutableStateOf(true) }
+    // Default clean cinema view: controls hidden until user double-taps
+    var controlsVisible by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var headerHeightPx by remember { mutableIntStateOf(0) }
+    var copyToastText by remember { mutableStateOf<String?>(null) }
 
     val currentOnMove by rememberUpdatedState(onMove)
     val currentOnMoveEnd by rememberUpdatedState(onMoveEnd)
@@ -136,175 +149,207 @@ fun SubtitleOverlay(
     val currentOnResizeWidth by rememberUpdatedState(onResizeWidth)
     val currentOnResizeEnd by rememberUpdatedState(onResizeEnd)
 
-    var showHiddenHint by remember { mutableStateOf(false) }
-    LaunchedEffect(controlsVisible) {
-        showHiddenHint = !controlsVisible
-        if (!controlsVisible) {
-            delay(DOUBLE_TAP_HINT_AFTER_HIDE_MS)
-            showHiddenHint = false
+    // Auto-hide the control guide frame after 6s of inactivity when settings modal is closed
+    LaunchedEffect(controlsVisible, showSettings) {
+        if (controlsVisible && !showSettings) {
+            delay(CONTROLS_AUTO_HIDE_MS)
+            currentOnControlsChanged(false, headerHeightPx)
+            controlsVisible = false
         }
     }
-    val hintAlpha by animateFloatAsState(
-        targetValue = if (controlsVisible || showHiddenHint) 1f else 0f,
-        animationSpec = tween(durationMillis = 600),
-        label = "double_tap_hint"
-    )
+
+    LaunchedEffect(copyToastText) {
+        if (copyToastText != null) {
+            delay(1_500L)
+            copyToastText = null
+        }
+    }
 
     fun toggleControls() {
+        if (isLocked) return
         val visible = !controlsVisible
         currentOnControlsChanged(visible, headerHeightPx)
         controlsVisible = visible
         if (!visible) showSettings = false
     }
 
-    val shape = RoundedCornerShape(if (controlsVisible) 16.dp else 12.dp)
+    fun copyEnglishText(english: String) {
+        val trimmed = english.trim()
+        if (trimmed.isEmpty()) return
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("LumaSub English", trimmed))
+        copyToastText = "已复制英文"
+    }
+
+    val shape = RoundedCornerShape(14.dp)
+    val bgAlpha = settings.opacity.coerceIn(0.0f, 0.9f)
+    val bgColor = if (bgAlpha <= 0.005f) Color.Transparent else Color(settings.backgroundColorArgb).copy(alpha = bgAlpha)
+    val borderModifier = when {
+        controlsVisible && !showSettings -> Modifier.border(0.8.dp, LumaIceMistAccent.copy(alpha = 0.45f), shape)
+        settings.showBorder -> Modifier.border(0.8.dp, Color(settings.borderColorArgb), shape)
+        else -> Modifier
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .padding(4.dp)
-            .clip(shape)
-            .background(theme.backgroundColor.copy(alpha = settings.opacity.coerceIn(0.05f, 1f)))
-            .then(
-                if (controlsVisible) Modifier.border(1.dp, theme.borderColor.copy(alpha = 0.45f), shape)
-                else Modifier
-            )
-            .pointerInput(Unit) {
-                detectTapGestures(onDoubleTap = { toggleControls() })
-            }
             .testTag("floating_subtitle_window")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            if (controlsVisible) {
-                OverlayHeader(
-                    theme = theme,
-                    isListening = isListening,
-                    isPaused = settings.isPaused,
-                    isLocked = isLocked,
-                    isSettingsOpen = showSettings,
-                    onToggleSettings = { showSettings = !showSettings },
-                    modifier = Modifier
-                        .onSizeChanged { headerHeightPx = it.height }
-                        .pointerInput(isLocked) {
-                            if (!isLocked) {
+            // Subtitle display container (tightly hugs bilingual text, completely transparent by default)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(bgColor)
+                    .then(borderModifier)
+                    .pointerInput(isLocked) {
+                        if (!isLocked) {
+                            detectTapGestures(onDoubleTap = { toggleControls() })
+                        }
+                    }
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (controlsVisible && !isLocked) {
+                        MinimalControlStrip(
+                            isListening = isListening,
+                            isPaused = settings.isPaused,
+                            isSettingsOpen = showSettings,
+                            onToggleSettings = { showSettings = !showSettings },
+                            modifier = Modifier
+                                .onSizeChanged { headerHeightPx = it.height }
+                                .pointerInput(Unit) {
+                                    detectDragGestures(
+                                        onDragEnd = { currentOnMoveEnd() },
+                                        onDrag = { change, drag ->
+                                            change.consume()
+                                            currentOnMove(drag.x, drag.y)
+                                        }
+                                    )
+                                }
+                        )
+                    }
+
+                    DualZoneSubtitleContent(
+                        subtitles = subtitles,
+                        partialText = partialText,
+                        isListening = isListening,
+                        settings = settings,
+                        isLocked = isLocked,
+                        onDoubleTap = { toggleControls() },
+                        onLongPressEnglish = { copyEnglishText(it) },
+                        onMove = { dx, dy -> currentOnMove(dx, dy) },
+                        onMoveEnd = { currentOnMoveEnd() },
+                        modifier = Modifier.padding(
+                            horizontal = 10.dp,
+                            vertical = if (controlsVisible) 4.dp else 6.dp
+                        )
+                    )
+                }
+
+                // Minimal width resize grip only visible when user double-tapped to reveal controls
+                if (controlsVisible && !isLocked && !showSettings) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(28.dp)
+                            .pointerInput(Unit) {
                                 detectDragGestures(
-                                    onDragEnd = { currentOnMoveEnd() },
+                                    onDragEnd = { currentOnResizeEnd() },
                                     onDrag = { change, drag ->
                                         change.consume()
-                                        currentOnMove(drag.x, drag.y)
+                                        currentOnResizeWidth(drag.x)
                                     }
                                 )
                             }
-                        }
-                )
+                            .testTag("overlay_resize_grip"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.OpenInFull,
+                            contentDescription = "调整悬浮窗宽度",
+                            tint = LumaIceMistAccent.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .size(14.dp)
+                                .graphicsLayer { rotationZ = 90f }
+                        )
+                    }
+                }
+
+                // Minimal copy toast pill
+                AnimatedVisibility(
+                    visible = copyToastText != null,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(LumaFrostedSurface)
+                            .border(0.5.dp, LumaHairline, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = copyToastText.orEmpty(),
+                            fontSize = 11.sp,
+                            color = LumaIceMistAccent,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
             }
 
-            DualZoneSubtitleContent(
-                subtitles = subtitles,
-                partialText = partialText,
-                isListening = isListening,
-                settings = settings,
-                isLocked = isLocked,
-                onMove = { dx, dy -> currentOnMove(dx, dy) },
-                onMoveEnd = { currentOnMoveEnd() },
-                modifier = Modifier.padding(
-                    start = 12.dp,
-                    end = 12.dp,
-                    top = if (controlsVisible) 4.dp else 8.dp,
-                    bottom = 10.dp
-                )
-            )
-
-            AnimatedVisibility(visible = controlsVisible && showSettings) {
-                OverlaySettingsPanel(
+            // Independent centered frosted mist-blue settings modal (replaces V2 white/purple sheet)
+            AnimatedVisibility(visible = controlsVisible && showSettings && !isLocked) {
+                FrostedOverlaySettingsModal(
                     settings = settings,
                     onSettingsChanged = onSettingsChanged,
                     onRecognitionModeChanged = onRecognitionModeChanged,
                     onNoiseReductionChanged = onNoiseReductionChanged,
                     onTranslationEngineChanged = onTranslationEngineChanged,
-                    onClose = onClose
-                )
-            }
-        }
-
-        if (hintAlpha > 0f && !showSettings) {
-            Text(
-                text = if (controlsVisible) "双击隐藏控制条" else "双击显示控制条",
-                fontSize = 9.sp,
-                lineHeight = 10.sp,
-                color = theme.textColor.copy(alpha = 0.28f * hintAlpha),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 1.dp)
-                    .testTag("double_tap_hint")
-            )
-        }
-
-        // Width resize grip in the bottom-right corner when controls are visible and unlocked
-        if (controlsVisible && !isLocked && !showSettings) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .size(30.dp)
-                    .pointerInput(Unit) {
-                        detectDragGestures(
-                            onDragEnd = { currentOnResizeEnd() },
-                            onDrag = { change, drag ->
-                                change.consume()
-                                currentOnResizeWidth(drag.x)
-                            }
-                        )
-                    }
-                    .testTag("overlay_resize_grip"),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.OpenInFull,
-                    contentDescription = "调整悬浮窗宽度",
-                    tint = theme.textColor.copy(alpha = 0.55f),
-                    modifier = Modifier
-                        .size(15.dp)
-                        .graphicsLayer { rotationZ = 90f }
+                    onLockClickThrough = {
+                        showSettings = false
+                        controlsVisible = false
+                        onToggleClickThroughLock(true)
+                    },
+                    onDismiss = { showSettings = false },
+                    onClose = onClose,
+                    modifier = Modifier.padding(top = 8.dp)
                 )
             }
         }
     }
 }
 
-/**
- * Minimal top bar: drag handle + live status + a single Settings gear icon to prevent accidental taps.
- */
 @Composable
-private fun OverlayHeader(
-    theme: OverlayTheme,
+private fun MinimalControlStrip(
     isListening: Boolean,
     isPaused: Boolean,
-    isLocked: Boolean,
     isSettingsOpen: Boolean,
     onToggleSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val status = when {
-        !isListening -> "未开启"
-        isPaused -> "已暂停"
-        else -> "实时字幕"
-    }
     val statusColor = when {
-        !isListening -> theme.textColor.copy(alpha = 0.35f)
-        isPaused -> Color(0xFFF59E0B)
-        else -> Color(0xFF22C55E)
+        !isListening -> LumaTextSecondary.copy(alpha = 0.45f)
+        isPaused -> Color(0xFFF6DC8B)
+        else -> LumaStatusGreen
     }
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(theme.headerColor.copy(alpha = 0.45f))
-            .padding(start = 8.dp, end = 4.dp, top = 1.dp, bottom = 1.dp),
+            .background(Color(0xCC141E2B))
+            .padding(horizontal = 8.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
             imageVector = Icons.Default.DragIndicator,
             contentDescription = null,
-            tint = theme.textColor.copy(alpha = if (isLocked) 0.18f else 0.48f),
-            modifier = Modifier.size(15.dp)
+            tint = LumaIceMistAccent.copy(alpha = 0.55f),
+            modifier = Modifier.size(14.dp)
         )
         Spacer(modifier = Modifier.width(4.dp))
         Box(
@@ -315,42 +360,34 @@ private fun OverlayHeader(
         )
         Spacer(modifier = Modifier.width(6.dp))
         Text(
-            text = status,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-            color = theme.textColor.copy(alpha = 0.72f),
+            text = if (isPaused) "LumaSub · 已暂停" else "LumaSub · 拖动定位 · 双击收起",
+            fontSize = 10.sp,
+            color = LumaTextSecondary,
             modifier = Modifier.weight(1f)
         )
         IconButton(
             onClick = onToggleSettings,
             modifier = Modifier
-                .size(30.dp)
+                .size(28.dp)
                 .testTag("adjust_subtitle_style_button")
         ) {
             Icon(
                 imageVector = Icons.Default.Settings,
                 contentDescription = "字幕设置",
-                tint = if (isSettingsOpen) MaterialTheme.colorScheme.primary else theme.textColor.copy(alpha = 0.75f),
-                modifier = Modifier.size(17.dp)
+                tint = if (isSettingsOpen) LumaIceMistAccent else LumaTextPrimary.copy(alpha = 0.85f),
+                modifier = Modifier.size(16.dp)
             )
         }
     }
 }
 
-/** One finalized bilingual sentence in the upper history zone. */
 internal data class BilingualHistoryItem(
     val id: Long,
     val originalText: String,
     val translatedText: String
 )
 
-/**
- * Dual-zone bilingual subtitle area:
- * 1. Upper zone: scrollable history (default height fits 1 finalized sentence, keeps >= 50 items)
- *    with anti-steal scroll lock and a minimal "回到实时" button.
- * 2. Lower zone: pinned current speaking sentence with word-by-word English on top and throttled
- *    Chinese draft below.
- */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DualZoneSubtitleContent(
     subtitles: Flow<OverlaySubtitle>,
@@ -358,36 +395,32 @@ private fun DualZoneSubtitleContent(
     isListening: Boolean,
     settings: OverlaySettings,
     isLocked: Boolean,
+    onDoubleTap: () -> Unit,
+    onLongPressEnglish: (String) -> Unit,
     onMove: (dx: Float, dy: Float) -> Unit,
     onMoveEnd: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val theme = settings.theme
-    val coroutineScope = rememberCoroutineScope()
+    // Up to 400 ephemeral in-memory sentences (never written to disk; cleared when capture stops)
     val historyLimit = settings.rollUpHistory.coerceAtLeast(DEFAULT_ROLL_UP_HISTORY)
-
-    // Finalized sentences (oldest first), rendered in reverseLayout so index 0 is the latest "previous sentence"
     var historyItems by remember { mutableStateOf(listOf<BilingualHistoryItem>()) }
 
-    // Live sentence currently being spoken in the lower zone
     var activeDraftUtteranceId by remember { mutableStateOf(0L) }
     var activeDraftOriginal by remember { mutableStateOf("") }
     var activeDraftTranslation by remember { mutableStateOf("") }
     var lastFinalizedUtteranceId by remember { mutableStateOf(0L) }
     var lastFinalizedOriginal by remember { mutableStateOf("") }
 
-    var lastSpeechTimestamp by remember { mutableStateOf(System.currentTimeMillis()) }
-    val subtitleAlpha = remember { Animatable(1f) }
-
-    fun markSpeech() {
-        lastSpeechTimestamp = System.currentTimeMillis()
-        coroutineScope.launch { subtitleAlpha.snapTo(1f) }
-    }
-
-    LaunchedEffect(historyLimit) {
-        if (historyItems.size > historyLimit) {
-            historyItems = historyItems.takeLast(historyLimit)
+    // Ephemeral clear: when user stops capture, wipe in-memory history cleanly
+    var wasListening by remember { mutableStateOf(isListening) }
+    LaunchedEffect(isListening) {
+        if (wasListening && !isListening) {
+            historyItems = emptyList()
+            activeDraftOriginal = ""
+            activeDraftTranslation = ""
+            lastFinalizedOriginal = ""
         }
+        wasListening = isListening
     }
 
     val currentHistoryLimit by rememberUpdatedState(historyLimit)
@@ -409,75 +442,54 @@ private fun DualZoneSubtitleContent(
                     translatedText = trans,
                     limit = currentHistoryLimit
                 )
-                // Clear lower-zone draft once its final has moved smoothly into the upper zone
                 if (subtitle.utteranceId >= activeDraftUtteranceId) {
                     activeDraftOriginal = ""
                     activeDraftTranslation = ""
                 }
-                markSpeech()
             } else {
-                // Ignore stale drafts from already-finalized utterances
                 if (subtitle.utteranceId > 0L && subtitle.utteranceId <= lastFinalizedUtteranceId) {
                     return@collect
                 }
                 activeDraftUtteranceId = subtitle.utteranceId
                 if (orig.isNotEmpty()) activeDraftOriginal = orig
                 if (trans.isNotEmpty()) activeDraftTranslation = trans
-                markSpeech()
             }
         }
     }
 
     LaunchedEffect(partialText) {
         val cleaned = partialText.trim()
-        if (cleaned.isNotEmpty()) {
-            // If the speaker started a brand new sentence that differs from the last finalized one,
-            // clear the guard so the new English words appear immediately in the lower zone.
-            if (cleaned != lastFinalizedOriginal) {
-                lastFinalizedOriginal = ""
-            }
-            markSpeech()
+        if (cleaned.isNotEmpty() && cleaned != lastFinalizedOriginal) {
+            lastFinalizedOriginal = ""
         }
     }
 
-    LaunchedEffect(settings.lingerTimeSeconds, lastSpeechTimestamp) {
-        if (settings.lingerTimeSeconds > 0.05f) {
-            delay((settings.lingerTimeSeconds * 1000L).toLong())
-            subtitleAlpha.animateTo(0f, animationSpec = tween(durationMillis = 400))
-        } else {
-            subtitleAlpha.snapTo(1f)
-        }
-    }
-
-    val textOpacity = settings.textOpacity.coerceIn(0.3f, 1f)
+    val textOpacity = settings.textOpacity.coerceIn(0.5f, 1f)
     val shadow = if (settings.isTextOutlineShadowEnabled) {
         Shadow(
-            color = Color.Black.copy(alpha = (if (theme == OverlayTheme.FROST_CLEAN) 0.45f else 0.85f) * textOpacity),
+            color = Color.Black.copy(alpha = 0.92f * textOpacity),
             offset = Offset(1.5f, 1.5f),
-            blurRadius = settings.textShadowRadius.coerceAtLeast(1f)
+            blurRadius = settings.textShadowRadius.coerceAtLeast(3.5f)
         )
     } else {
         Shadow.None
     }
 
-    // Visual hierarchy: English primary (larger, pure high-contrast white, clean SansSerif),
-    // Chinese secondary (3sp smaller, muted light gray at ~72% alpha).
-    val enFontSizeSp = settings.fontSizeSp.coerceIn(12f, 28f)
-    val zhFontSizeSp = (enFontSizeSp - 3f).coerceAtLeast(11f)
-    val enLineHeight = (enFontSizeSp * 1.28f).sp
-    val zhLineHeight = (zhFontSizeSp * 1.30f).sp
+    val enFontSizeSp = settings.fontSizeSp.coerceIn(12f, 30f)
+    val zhFontSizeSp = (enFontSizeSp - 3.5f).coerceAtLeast(11f)
+    val enLineHeight = (enFontSizeSp * 1.26f).sp
+    val zhLineHeight = (zhFontSizeSp * 1.28f).sp
 
-    val isLightTheme = theme == OverlayTheme.FROST_CLEAN
-    val enPrimaryColor = if (isLightTheme) Color(0xFF0F172A) else Color(0xFFFFFFFF)
-    val zhSecondaryColor = if (isLightTheme) Color(0xFF334155) else Color(0xFFD1D5DB)
-
+    val enColor = Color(settings.englishColorArgb)
+    val zhColor = Color(settings.chineseColorArgb)
     val textAlign = settings.alignment.textAlign()
+
     val enLiveStyle = TextStyle(
         fontSize = enFontSizeSp.sp,
         lineHeight = enLineHeight,
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        color = enPrimaryColor.copy(alpha = textOpacity),
+        color = enColor.copy(alpha = textOpacity),
         shadow = shadow,
         textAlign = textAlign,
         textDirection = TextDirection.Content,
@@ -491,7 +503,7 @@ private fun DualZoneSubtitleContent(
         lineHeight = zhLineHeight,
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
-        color = zhSecondaryColor.copy(alpha = 0.73f * textOpacity),
+        color = zhColor.copy(alpha = 0.76f * textOpacity),
         shadow = shadow,
         textAlign = textAlign,
         textDirection = TextDirection.Content,
@@ -501,20 +513,12 @@ private fun DualZoneSubtitleContent(
         )
     )
 
-    // Upper zone default visible height: comfortably fits 1 complete finalized sentence
     val density = LocalDensity.current
     val upperZoneHeight: Dp = with(density) {
         when (settings.displayMode) {
-            SubtitleDisplayMode.BILINGUAL -> (enLineHeight.toDp() * 1.9f) + (zhLineHeight.toDp() * 1.6f) + 10.dp
-            SubtitleDisplayMode.ENGLISH_ONLY -> (enLineHeight.toDp() * 2.1f) + 8.dp
-            SubtitleDisplayMode.CHINESE_ONLY -> (zhLineHeight.toDp() * 2.1f) + 8.dp
-        }
-    }
-    val lowerZoneMinHeight: Dp = with(density) {
-        when (settings.displayMode) {
-            SubtitleDisplayMode.BILINGUAL -> enLineHeight.toDp() + zhLineHeight.toDp() + 6.dp
-            SubtitleDisplayMode.ENGLISH_ONLY -> enLineHeight.toDp() + 4.dp
-            SubtitleDisplayMode.CHINESE_ONLY -> zhLineHeight.toDp() + 4.dp
+            SubtitleDisplayMode.BILINGUAL -> (enLineHeight.toDp() * 1.85f) + (zhLineHeight.toDp() * 1.55f) + 6.dp
+            SubtitleDisplayMode.ENGLISH_ONLY -> (enLineHeight.toDp() * 2.0f) + 4.dp
+            SubtitleDisplayMode.CHINESE_ONLY -> (zhLineHeight.toDp() * 2.0f) + 4.dp
         }
     }
 
@@ -527,100 +531,83 @@ private fun DualZoneSubtitleContent(
     val effectiveLiveTranslation = activeDraftTranslation
     val hasAnyContent = historyItems.isNotEmpty() || effectiveLiveOriginal.isNotEmpty() || effectiveLiveTranslation.isNotEmpty()
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .graphicsLayer { alpha = subtitleAlpha.value }
-    ) {
+    Column(modifier = modifier.fillMaxWidth()) {
         if (settings.isPaused) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(lowerZoneMinHeight),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                Text(
-                    text = "字幕已暂停",
-                    style = enLiveStyle.copy(color = enPrimaryColor.copy(alpha = 0.55f * textOpacity)),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+            Text(
+                text = "字幕已暂停 · 双击唤出设置",
+                style = enLiveStyle.copy(fontSize = 14.sp, color = enColor.copy(alpha = 0.65f * textOpacity)),
+                modifier = Modifier.fillMaxWidth()
+            )
             return@Column
         }
 
         if (!hasAnyContent) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(lowerZoneMinHeight),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                Text(
-                    text = if (!isListening) "请在 LiveSub 中点击开始识别" else "正在聆听英语语音…",
-                    style = enLiveStyle.copy(
-                        fontWeight = FontWeight.Medium,
-                        color = enPrimaryColor.copy(alpha = 0.55f * textOpacity)
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+            Text(
+                text = if (isListening) "正在聆听英语语音…（双击调整）" else "请在 LumaSub 中点击开始字幕",
+                style = enLiveStyle.copy(
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = enColor.copy(alpha = 0.6f * textOpacity)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
             return@Column
         }
 
-        // ---- Upper Zone: Scrollable History (defaults to showing the latest 1 finalized sentence) ----
+        // ---- Upper Zone: Scrollable Ephemeral History (400 sentences in RAM, defaults to showing 1 previous sentence) ----
         if (historyItems.isNotEmpty()) {
             HistoryZone(
                 items = historyItems,
                 displayMode = settings.displayMode,
                 boxHeight = upperZoneHeight,
                 enStyle = enLiveStyle.copy(
-                    color = enPrimaryColor.copy(alpha = 0.86f * textOpacity),
+                    color = enColor.copy(alpha = 0.85f * textOpacity),
                     fontWeight = FontWeight.Medium
                 ),
                 zhStyle = zhLiveStyle.copy(
-                    color = zhSecondaryColor.copy(alpha = 0.66f * textOpacity)
+                    color = zhColor.copy(alpha = 0.66f * textOpacity)
                 ),
-                onUserInteract = { markSpeech() },
+                onDoubleTap = onDoubleTap,
+                onLongPressEnglish = onLongPressEnglish,
                 modifier = Modifier.testTag("overlay_history_zone")
-            )
-
-            HorizontalDivider(
-                thickness = 0.75.dp,
-                color = theme.borderColor.copy(alpha = 0.30f),
-                modifier = Modifier.padding(vertical = 4.dp)
             )
         }
 
-        // ---- Lower Zone: Pinned Live Speaking Sentence ----
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = lowerZoneMinHeight)
-                .pointerInput(isLocked) {
-                    if (!isLocked) {
-                        detectDragGestures(
-                            onDragEnd = { onMoveEnd() },
-                            onDrag = { change, drag ->
-                                change.consume()
-                                onMove(drag.x, drag.y)
-                            }
-                        )
-                    }
-                }
-                .testTag("floating_translated_subtitle_text"),
-            verticalArrangement = Arrangement.Bottom
-        ) {
-            val showEn = settings.displayMode != SubtitleDisplayMode.CHINESE_ONLY
-            val showZh = settings.displayMode != SubtitleDisplayMode.ENGLISH_ONLY
+        // ---- Lower Zone: Pinned Live Speaking Sentence (tightly hugs content when active) ----
+        val showLive = effectiveLiveOriginal.isNotEmpty() || effectiveLiveTranslation.isNotEmpty()
+        if (showLive) {
+            if (historyItems.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(4.dp))
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (!isLocked) {
+                            Modifier
+                                .combinedClickable(
+                                    onClick = {},
+                                    onDoubleClick = onDoubleTap,
+                                    onLongClick = { onLongPressEnglish(effectiveLiveOriginal) }
+                                )
+                                .pointerInput(Unit) {
+                                    detectDragGestures(
+                                        onDragEnd = { onMoveEnd() },
+                                        onDrag = { change, drag ->
+                                            change.consume()
+                                            onMove(drag.x, drag.y)
+                                        }
+                                    )
+                                }
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .testTag("floating_translated_subtitle_text")
+            ) {
+                val showEn = settings.displayMode != SubtitleDisplayMode.CHINESE_ONLY
+                val showZh = settings.displayMode != SubtitleDisplayMode.ENGLISH_ONLY
 
-            if (effectiveLiveOriginal.isEmpty() && effectiveLiveTranslation.isEmpty()) {
-                Text(
-                    text = if (isListening) "…" else "",
-                    style = enLiveStyle.copy(color = enPrimaryColor.copy(alpha = 0.32f * textOpacity)),
-                    maxLines = 1,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            } else {
                 if (showEn && effectiveLiveOriginal.isNotEmpty()) {
                     Text(
                         text = effectiveLiveOriginal,
@@ -647,11 +634,13 @@ private fun DualZoneSubtitleContent(
 }
 
 /**
- * Scrollable upper history zone with anti-steal scroll lock:
- * - reverseLayout = true anchors index 0 (the newest finalized sentence) at the bottom.
- * - Any manual drag or scroll away from index 0 pauses auto-following until the user scrolls
- *   back to the bottom or taps the minimal "回到实时" button.
+ * Fixed V3 Auto-Scroll HistoryZone:
+ * - ONLY enters manual browse mode (`isUserScrollingHistory = true`) when the user's finger
+ *   actually drags the list (`isDragging == true`) away from index 0.
+ * - Appending new subtitles NEVER sets `isUserScrollingHistory = true`, so it always stays
+ *   smoothly locked onto the newest finalized sentence until the user intentionally scrolls up.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HistoryZone(
     items: List<BilingualHistoryItem>,
@@ -659,43 +648,42 @@ private fun HistoryZone(
     boxHeight: Dp,
     enStyle: TextStyle,
     zhStyle: TextStyle,
-    onUserInteract: () -> Unit,
+    onDoubleTap: () -> Unit,
+    onLongPressEnglish: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val newestFirst = remember(items) { items.asReversed() }
     val listState = rememberLazyListState()
     val isDragging by listState.interactionSource.collectIsDraggedAsState()
-    var following by remember { mutableStateOf(true) }
+    var isUserScrollingHistory by remember { mutableStateOf(false) }
+    var userTouchedList by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
-    val currentOnUserInteract by rememberUpdatedState(onUserInteract)
 
+    // Track ONLY genuine user finger drags
     LaunchedEffect(isDragging) {
         if (isDragging) {
-            following = false
-            currentOnUserInteract()
+            userTouchedList = true
+        } else if (userTouchedList) {
+            // Finger lifted: check if user actually scrolled up into older history
+            isUserScrollingHistory =
+                listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 16
+            userTouchedList = false
         }
     }
 
-    LaunchedEffect(listState) {
-        snapshotFlow {
-            Triple(
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset,
-                listState.isScrollInProgress
-            )
-        }.collect { (index, offset, scrolling) ->
-            if (!scrolling && index == 0 && offset == 0) {
-                following = true
-            } else if (index > 0 || offset > 12) {
-                following = false
-            }
+    // While dragging, immediately show "回到实时" as soon as user pulls up past item 0
+    LaunchedEffect(isDragging, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) {
+        if (isDragging) {
+            isUserScrollingHistory =
+                listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 16
         }
     }
 
+    // Always follow new subtitles when user is NOT browsing history
     val newestId = newestFirst.firstOrNull()?.id
-    LaunchedEffect(newestId, following) {
-        if (following && newestId != null) {
-            listState.animateScrollToItem(0)
+    LaunchedEffect(newestId, newestFirst.size, isUserScrollingHistory) {
+        if (!isUserScrollingHistory && newestId != null) {
+            listState.scrollToItem(0)
         }
     }
 
@@ -720,10 +708,10 @@ private fun HistoryZone(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .animateItem(
-                            fadeInSpec = tween(durationMillis = 200),
-                            placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                            fadeOutSpec = tween(durationMillis = 150)
+                        .combinedClickable(
+                            onClick = {},
+                            onDoubleClick = onDoubleTap,
+                            onLongClick = { onLongPressEnglish(item.originalText) }
                         )
                 ) {
                     if (showEn && item.originalText.isNotEmpty()) {
@@ -746,32 +734,32 @@ private fun HistoryZone(
             }
         }
 
-        // Anti-steal button: shown only while user is browsing older history
-        if (!following) {
+        if (isUserScrollingHistory) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 2.dp, bottom = 2.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.92f))
+                    .background(LumaFrostedSurface)
+                    .border(0.5.dp, LumaIceMistAccent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
                     .clickable {
-                        following = true
+                        isUserScrollingHistory = false
                         coroutineScope.launch { listState.animateScrollToItem(0) }
                     }
-                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
                     .testTag("roll_up_live_button"),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "回到实时",
                     fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onPrimary
+                    fontWeight = FontWeight.Medium,
+                    color = LumaIceMistAccent
                 )
                 Icon(
                     imageVector = Icons.Default.KeyboardArrowDown,
                     contentDescription = "回到实时字幕",
-                    tint = MaterialTheme.colorScheme.onPrimary,
+                    tint = LumaIceMistAccent,
                     modifier = Modifier.size(13.dp)
                 )
             }
@@ -797,51 +785,129 @@ internal fun upsertHistoryItem(
 }
 
 private fun SubtitleAlignment.textAlign(): TextAlign = when (this) {
-    SubtitleAlignment.AUTO -> TextAlign.Start
+    SubtitleAlignment.AUTO -> TextAlign.Center
     SubtitleAlignment.LEFT -> TextAlign.Left
     SubtitleAlignment.CENTER -> TextAlign.Center
     SubtitleAlignment.RIGHT -> TextAlign.Right
 }
 
-/** Returns the text if it is real subtitle content, or null for placeholders and blanks. */
 private fun displayableText(raw: String): String? {
     val lines = raw.trim().split("\n").map { it.trim() }.filter { it.isNotBlank() }
     return lines.joinToString(" ").ifBlank { null }
 }
 
 /**
- * Unified settings panel tucked behind the single gear icon:
- * - Display mode radio pills: 双语 (default) / 仅英文 / 仅中文
- * - Appearance sliders: background opacity, text opacity, English font size (Chinese linked)
- * - Recognition & audio toggles: streaming vs accuracy mode, built-in speech denoiser
- * - Window quick actions: lock position, pause/resume, close overlay
+ * Independent centered mist-blue frosted glass settings modal with live bilingual preview bar
+ * and 0.5dp hairline dividers. Every change persists automatically via DataStore.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun OverlaySettingsPanel(
+private fun FrostedOverlaySettingsModal(
     settings: OverlaySettings,
     onSettingsChanged: (OverlaySettings) -> Unit,
     onRecognitionModeChanged: (Boolean) -> Unit,
     onNoiseReductionChanged: (Boolean) -> Unit,
-    onTranslationEngineChanged: (com.example.translate.TranslationEngineType) -> Unit,
-    onClose: () -> Unit
+    onTranslationEngineChanged: (TranslationEngineType) -> Unit,
+    onLockClickThrough: () -> Unit,
+    onDismiss: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val enSize = settings.fontSizeSp.coerceIn(12f, 28f)
-    val zhSize = (enSize - 3f).coerceAtLeast(11f)
+    val enSize = settings.fontSizeSp.coerceIn(12f, 30f)
+    val zhSize = (enSize - 3.5f).coerceAtLeast(11f)
+    val textOpacity = settings.textOpacity.coerceIn(0.5f, 1f)
+    val bgAlpha = settings.opacity.coerceIn(0.0f, 0.9f)
+    val modalShape = RoundedCornerShape(18.dp)
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.58f).dp)
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.97f))
+            .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.64f).dp)
+            .clip(modalShape)
+            .background(Color(0xEB141E2B))
+            .border(0.5.dp, LumaHairline, modalShape)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 1. Display mode radio selection
-        PanelRow(label = "显示模式") {
+        // Modal header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "L U M A S U B  ·  外观与设置",
+                fontSize = 12.sp,
+                letterSpacing = 1.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = LumaIceMistAccent,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onDismiss, modifier = Modifier.size(26.dp)) {
+                Icon(Icons.Default.Close, contentDescription = "收起设置", tint = LumaTextSecondary, modifier = Modifier.size(16.dp))
+            }
+        }
+
+        // Live Bilingual Preview Strip
+        val previewShape = RoundedCornerShape(10.dp)
+        val previewShadow = if (settings.isTextOutlineShadowEnabled) {
+            Shadow(Color.Black.copy(alpha = 0.9f * textOpacity), Offset(1.5f, 1.5f), 4.5f)
+        } else {
+            Shadow.None
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(previewShape)
+                .background(Color(0xFF0A1018))
+                .padding(8.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (bgAlpha <= 0.005f) Color.Transparent else Color(settings.backgroundColorArgb).copy(alpha = bgAlpha))
+                    .then(
+                        if (settings.showBorder) Modifier.border(0.8.dp, Color(settings.borderColorArgb), RoundedCornerShape(8.dp))
+                        else Modifier
+                    )
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (settings.displayMode != SubtitleDisplayMode.CHINESE_ONLY) {
+                    Text(
+                        text = "Sometimes you just have to take a leap of faith.",
+                        fontSize = enSize.sp,
+                        lineHeight = (enSize * 1.24f).sp,
+                        fontFamily = FontFamily.SansSerif,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(settings.englishColorArgb).copy(alpha = textOpacity),
+                        style = TextStyle(shadow = previewShadow, textAlign = TextAlign.Center),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (settings.displayMode != SubtitleDisplayMode.ENGLISH_ONLY) {
+                    Text(
+                        text = "有时候，你只需要勇敢迈出信念的一步。",
+                        fontSize = zhSize.sp,
+                        lineHeight = (zhSize * 1.26f).sp,
+                        color = Color(settings.chineseColorArgb).copy(alpha = 0.76f * textOpacity),
+                        style = TextStyle(shadow = previewShadow, textAlign = TextAlign.Center),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp)
+                    )
+                }
+            }
+        }
+
+        HairlineDivider()
+
+        // Display mode
+        ModalRow(label = "显示模式") {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 SubtitleDisplayMode.entries.forEach { mode ->
-                    PillButton(
+                    LumaPill(
                         text = mode.label,
                         selected = settings.displayMode == mode,
                         tag = "display_mode_${mode.name.lowercase()}_button"
@@ -857,82 +923,115 @@ private fun OverlaySettingsPanel(
             }
         }
 
-        // 2. Appearance sliders
-        Column {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("背景透明度", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                Text("${(settings.opacity * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-            }
-            Slider(
-                value = settings.opacity.coerceIn(0.05f, 1f),
-                onValueChange = { onSettingsChanged(settings.copy(opacity = it)) },
-                valueRange = 0.05f..1f,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(30.dp)
-                    .testTag("slider_overlay_bg_opacity")
+        HairlineDivider()
+
+        // English & Chinese colors
+        ModalRow(label = "英文颜色") {
+            ColorSwatchRow(
+                presets = ENGLISH_COLOR_PRESETS,
+                selectedArgb = settings.englishColorArgb,
+                onSelect = { onSettingsChanged(settings.copy(englishColorArgb = it)) }
+            )
+        }
+        ModalRow(label = "中文颜色") {
+            ColorSwatchRow(
+                presets = CHINESE_COLOR_PRESETS,
+                selectedArgb = settings.chineseColorArgb,
+                onSelect = { onSettingsChanged(settings.copy(chineseColorArgb = it)) }
             )
         }
 
-        Column {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("文字透明度", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                Text("${(settings.textOpacity * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-            }
-            Slider(
-                value = settings.textOpacity.coerceIn(0.3f, 1f),
-                onValueChange = { onSettingsChanged(settings.copy(textOpacity = it)) },
-                valueRange = 0.3f..1f,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(30.dp)
-                    .testTag("slider_overlay_text_opacity")
+        // Font size & text opacity
+        LumaSliderRow(
+            label = "英文字号（中文联动）",
+            valueText = "英 ${enSize.toInt()}sp / 中 ${zhSize.toInt()}sp",
+            value = enSize,
+            range = 12f..30f,
+            steps = 17,
+            tag = "slider_overlay_font_size",
+            onValueChange = { onSettingsChanged(settings.copy(fontSizeSp = it)) }
+        )
+
+        LumaSliderRow(
+            label = "文字透明度",
+            valueText = "${(textOpacity * 100).toInt()}%",
+            value = textOpacity,
+            range = 0.5f..1f,
+            tag = "slider_overlay_text_opacity",
+            onValueChange = { onSettingsChanged(settings.copy(textOpacity = it)) }
+        )
+
+        ModalRow(label = "文字阴影描边") {
+            LumaSwitch(
+                checked = settings.isTextOutlineShadowEnabled,
+                onCheckedChange = { onSettingsChanged(settings.copy(isTextOutlineShadowEnabled = it)) }
             )
         }
 
-        Column {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("英文字号（中文联动）", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                Text("英 ${enSize.toInt()}sp / 中 ${zhSize.toInt()}sp", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-            }
-            Slider(
-                value = enSize,
-                onValueChange = { onSettingsChanged(settings.copy(fontSizeSp = it)) },
-                valueRange = 12f..28f,
-                steps = 15,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(30.dp)
-                    .testTag("slider_overlay_font_size")
+        HairlineDivider()
+
+        // Background color & opacity (0%–90%, default 0% transparent)
+        ModalRow(label = "底框颜色") {
+            ColorSwatchRow(
+                presets = BACKGROUND_COLOR_PRESETS,
+                selectedArgb = settings.backgroundColorArgb,
+                onSelect = { onSettingsChanged(settings.copy(backgroundColorArgb = it)) }
             )
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        LumaSliderRow(
+            label = "背景透明度",
+            valueText = if (bgAlpha <= 0.005f) "0%（纯透明）" else "${(bgAlpha * 100).toInt()}%",
+            value = bgAlpha,
+            range = 0.0f..0.9f,
+            tag = "slider_overlay_bg_opacity",
+            onValueChange = { onSettingsChanged(settings.copy(opacity = it)) }
+        )
 
-        // 3. Recognition, Translation Engine & Audio switches
-        PanelRow(label = "听写模式") {
+        ModalRow(label = "显示细边框") {
+            LumaSwitch(
+                checked = settings.showBorder,
+                onCheckedChange = { onSettingsChanged(settings.copy(showBorder = it)) }
+            )
+        }
+
+        if (settings.showBorder) {
+            ModalRow(label = "边框颜色") {
+                ColorSwatchRow(
+                    presets = BORDER_COLOR_PRESETS,
+                    selectedArgb = settings.borderColorArgb,
+                    onSelect = { onSettingsChanged(settings.copy(borderColorArgb = it)) }
+                )
+            }
+        }
+
+        HairlineDivider()
+
+        // Speech mode & translation engine & denoiser
+        ModalRow(label = "听写模式") {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                PillButton(
-                    text = "流式同步",
-                    selected = !settings.isAccuracyMode,
-                    tag = "recognition_mode_speed_button"
-                ) {
-                    if (settings.isAccuracyMode) onRecognitionModeChanged(false)
-                }
-                PillButton(
+                LumaPill(
                     text = "高精短句",
                     selected = settings.isAccuracyMode,
                     tag = "recognition_mode_accuracy_button"
                 ) {
                     if (!settings.isAccuracyMode) onRecognitionModeChanged(true)
                 }
+                LumaPill(
+                    text = "流式同步",
+                    selected = !settings.isAccuracyMode,
+                    tag = "recognition_mode_speed_button"
+                ) {
+                    if (settings.isAccuracyMode) onRecognitionModeChanged(false)
+                }
             }
         }
 
-        PanelRow(label = "翻译引擎") {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                com.example.translate.TranslationEngineType.entries.forEach { engine ->
-                    PillButton(
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("翻译引擎", fontSize = 12.sp, color = LumaTextSecondary, fontWeight = FontWeight.Medium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                TranslationEngineType.entries.forEach { engine ->
+                    LumaPill(
                         text = engine.shortLabel,
                         selected = settings.translationEngine == engine,
                         tag = "overlay_engine_${engine.name.lowercase()}_button"
@@ -946,90 +1045,74 @@ private fun OverlaySettingsPanel(
             }
         }
 
-        PanelRow(label = "内置人声降噪") {
-            Switch(
+        ModalRow(label = "内置人声降噪（嘈杂环境用）") {
+            LumaSwitch(
                 checked = settings.isNoiseReductionEnabled,
                 onCheckedChange = { enabled ->
                     onSettingsChanged(settings.copy(isNoiseReductionEnabled = enabled))
                     onNoiseReductionChanged(enabled)
-                },
-                modifier = Modifier.testTag("toggle_overlay_noise_reduction")
+                }
             )
         }
 
-        PanelRow(label = "主题配色") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(OverlayTheme.CINEMA_DARK, OverlayTheme.OLED_BLACK, OverlayTheme.FROST_CLEAN, OverlayTheme.NEON_CYBER)
-                    .forEach { option ->
-                        val selected = settings.theme == option
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(option.backgroundColor)
-                                .border(
-                                    width = if (selected) 2.5.dp else 1.dp,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.5f),
-                                    shape = CircleShape
-                                )
-                                .clickable { onSettingsChanged(settings.copy(theme = option)) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("A", color = option.textColor, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-            }
-        }
+        HairlineDivider()
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-        // 4. Window actions tucked inside the panel to keep the floating surface uncluttered
+        // Action row: Click-through Lock / Pause / Close
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            PanelActionButton(
-                icon = if (settings.isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
-                label = if (settings.isLocked) "已锁位" else "锁定位置",
-                active = settings.isLocked,
+            ModalActionButton(
+                icon = Icons.Default.Lock,
+                label = "锁定穿透",
+                accent = true,
                 tag = "lock_subtitle_button",
-                onClick = { onSettingsChanged(settings.copy(isLocked = !settings.isLocked)) },
-                modifier = Modifier.weight(1f)
+                onClick = onLockClickThrough,
+                modifier = Modifier.weight(1.2f)
             )
-            PanelActionButton(
+            ModalActionButton(
                 icon = if (settings.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
                 label = if (settings.isPaused) "继续" else "暂停",
-                active = settings.isPaused,
+                accent = false,
                 tag = "pause_subtitle_button",
                 onClick = { onSettingsChanged(settings.copy(isPaused = !settings.isPaused)) },
                 modifier = Modifier.weight(1f)
             )
-            PanelActionButton(
+            ModalActionButton(
                 icon = Icons.Default.Close,
-                label = "关闭悬浮",
-                active = false,
+                label = "关闭",
+                accent = false,
                 tag = "close_subtitle_button",
                 onClick = onClose,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(0.9f)
             )
         }
 
         Text(
-            text = "提示：上区可手指上滑回看最近 50 句历史；双击字幕可隐藏顶部栏。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            text = "锁定后字幕完全防误触穿透，下拉通知栏点击「解锁悬浮窗」即可恢复；长按任意句可复制英文。",
+            fontSize = 10.sp,
+            lineHeight = 14.sp,
+            color = LumaTextSecondary
         )
     }
 }
 
 @Composable
-private fun PanelRow(label: String, content: @Composable () -> Unit) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+private fun HairlineDivider() {
+    HorizontalDivider(thickness = 0.5.dp, color = LumaHairline)
+}
+
+@Composable
+private fun ModalRow(label: String, content: @Composable () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = LumaTextSecondary,
             modifier = Modifier.weight(1f)
         )
         content()
@@ -1037,24 +1120,115 @@ private fun PanelRow(label: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun PanelActionButton(
+private fun ColorSwatchRow(
+    presets: List<ColorPreset>,
+    selectedArgb: Long,
+    onSelect: (Long) -> Unit
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        presets.forEach { preset ->
+            val selected = preset.argb == selectedArgb
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(Color(preset.argb))
+                    .border(
+                        width = if (selected) 2.dp else 0.8.dp,
+                        color = if (selected) LumaIceMistAccent else LumaHairline,
+                        shape = CircleShape
+                    )
+                    .clickable { onSelect(preset.argb) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun LumaSliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    tag: String,
+    steps: Int = 0,
+    onValueChange: (Float) -> Unit
+) {
+    Column {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, fontSize = 12.sp, color = LumaTextSecondary, fontWeight = FontWeight.Medium)
+            Text(valueText, fontSize = 12.sp, color = LumaIceMistAccent, fontWeight = FontWeight.Medium)
+        }
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = range,
+            steps = steps,
+            colors = SliderDefaults.colors(
+                thumbColor = LumaIceMistAccent,
+                activeTrackColor = LumaIceMistAccent,
+                inactiveTrackColor = LumaHairline
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(28.dp)
+                .testTag(tag)
+        )
+    }
+}
+
+@Composable
+private fun LumaSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = LumaBgTop,
+            checkedTrackColor = LumaIceMistAccent,
+            uncheckedThumbColor = LumaTextSecondary,
+            uncheckedTrackColor = Color(0xFF1F2D3E),
+            uncheckedBorderColor = LumaHairline
+        )
+    )
+}
+
+@Composable
+private fun LumaPill(text: String, selected: Boolean, tag: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) LumaIceMistAccent else Color(0xFF1C2938))
+            .border(0.5.dp, if (selected) LumaIceMistAccent else LumaHairline, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .testTag(tag),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (selected) LumaBgTop else LumaTextPrimary
+        )
+    }
+}
+
+@Composable
+private fun ModalActionButton(
     icon: ImageVector,
     label: String,
-    active: Boolean,
+    accent: Boolean,
     tag: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier
-            .heightIn(min = 32.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(
-                if (active) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.surfaceVariant
-            )
+            .background(if (accent) LumaIceMistAccent else Color(0xFF1C2938))
+            .border(0.5.dp, if (accent) LumaIceMistAccent else LumaHairline, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .padding(horizontal = 8.dp, vertical = 7.dp)
             .testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
@@ -1062,54 +1236,24 @@ private fun PanelActionButton(
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(14.dp)
+            tint = if (accent) LumaBgTop else LumaTextPrimary,
+            modifier = Modifier.size(13.dp)
         )
         Spacer(modifier = Modifier.width(4.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (accent) LumaBgTop else LumaTextPrimary,
             maxLines = 1
-        )
-    }
-}
-
-@Composable
-private fun PillButton(text: String, selected: Boolean, tag: String, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .heightIn(min = 28.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                if (selected) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.surfaceVariant
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp)
-            .testTag(tag),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
 
 // ---- Retained for compatibility with existing RollUpLinesTest ----
 
-/** One sentence in Roll-up style. [id] is the utterance id, so a draft and its final share a line. */
 internal data class RollLine(val id: Long, val text: String, val isFinal: Boolean)
 
-/**
- * Applies one translation result to the Roll-up lines (oldest first). A draft or final of the
- * newest utterance replaces it in place; a newer utterance adds a line; a late final for an
- * older line updates that line. A draft never replaces a final.
- */
 internal fun updateRollLines(
     lines: List<RollLine>,
     utteranceId: Long,
@@ -1128,4 +1272,4 @@ internal fun updateRollLines(
     return (lines.filter { it.isFinal } + RollLine(utteranceId, text, isFinal)).takeLast(limit.coerceAtLeast(1))
 }
 
-private const val DOUBLE_TAP_HINT_AFTER_HIDE_MS = 3_000L
+private const val CONTROLS_AUTO_HIDE_MS = 6_000L

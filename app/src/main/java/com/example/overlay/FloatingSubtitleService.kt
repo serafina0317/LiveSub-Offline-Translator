@@ -29,10 +29,13 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.example.asr.SpeechValidator
+import com.example.data.AppSettings
 import com.example.data.SettingsRepository
 import com.example.service.AudioCaptureService
+import com.example.service.NotificationHelper
 import com.example.translate.SubtitleOrderGate
 import com.example.ui.components.SubtitleOverlay
+import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,15 +45,11 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 
-/**
- * Custom LifecycleOwner, ViewModelStoreOwner, and SavedStateRegistryOwner
- * required for hosting Jetpack ComposeView inside a Service WindowManager floating window.
- */
 class OverlayLifecycleOwner : LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner {
     private val lifecycleRegistry = LifecycleRegistry(this)
     private val store = ViewModelStore()
@@ -82,30 +81,28 @@ class FloatingSubtitleService : Service() {
     private var layoutParams: WindowManager.LayoutParams? = null
     private var overlayLifecycleOwner: OverlayLifecycleOwner? = null
 
-    // Service-level coroutine scope tied to service lifecycle, NOT main Activity
     private val serviceScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private var translationCollectJob: Job? = null
     private var partialCollectJob: Job? = null
-    // BUG 13 FIX: Track the settings observer job so it can be cancelled before re-launching,
-    // preventing multiple settings collectors from accumulating on each showOverlay() call.
     private var settingsCollectJob: Job? = null
     private var modeCollectJob: Job? = null
 
-    // Only results for the same or a newer utterance are shown, and a partial never
-    // replaces the final of the same utterance (late partial translations are ignored).
     private val subtitleOrderGate = SubtitleOrderGate()
-
     private val subtitleEvents = Channel<OverlaySubtitle>(capacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     private val _floatingPartialText = MutableStateFlow("")
     val floatingPartialText: StateFlow<String> = _floatingPartialText.asStateFlow()
 
+    // Independent Portrait & Landscape geometry memory
+    private var latestAppSettings: AppSettings = AppSettings()
+    private var hasAppliedInitialBounds = false
+
     companion object {
         const val ACTION_START_OVERLAY = "com.example.action.START_OVERLAY"
         const val ACTION_STOP_OVERLAY = "com.example.action.STOP_OVERLAY"
+        const val ACTION_UNLOCK_OVERLAY = "com.example.action.UNLOCK_OVERLAY"
 
-        // Narrowest the window can be resized to
-        private const val MIN_WINDOW_WIDTH_DP = 180
+        private const val MIN_WINDOW_WIDTH_DP = 200
 
         private val _isOverlayActive = MutableStateFlow(false)
         val isOverlayActive: StateFlow<Boolean> = _isOverlayActive.asStateFlow()
@@ -117,10 +114,9 @@ class FloatingSubtitleService : Service() {
             _currentSettings.value = newSettings
         }
 
-        // Settings saves outlive the window, so a change made just before closing is still saved
         private val settingsSaveScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         private var settingsSaveJob: Job? = null
-        private const val SETTINGS_SAVE_DELAY_MS = 300L
+        private const val SETTINGS_SAVE_DELAY_MS = 250L
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -128,9 +124,6 @@ class FloatingSubtitleService : Service() {
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        // BUG 5 FIX: Initialize the OverlayLifecycleOwner once at service creation rather than
-        // recreating it on every showOverlay() call. This preserves Compose remembered state and
-        // ViewModelStore across overlay hide/show cycles (e.g., user toggles overlay).
         overlayLifecycleOwner = OverlayLifecycleOwner().also { it.onCreate() }
     }
 
@@ -143,12 +136,14 @@ class FloatingSubtitleService : Service() {
                 }
                 showOverlay()
             }
+            ACTION_UNLOCK_OVERLAY -> {
+                setClickThroughLocked(false)
+            }
             else -> {
                 removeOverlay()
                 stopSelf()
             }
         }
-
         return START_NOT_STICKY
     }
 
@@ -162,46 +157,70 @@ class FloatingSubtitleService : Service() {
         ) == AppOpsManager.MODE_ALLOWED
     }
 
+    private fun isLandscape(): Boolean =
+        resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        recalculateAndClampOverlayBounds()
+        applySavedBoundsForCurrentOrientation()
     }
 
-    private fun recalculateAndClampOverlayBounds() {
+    /** Applies the saved (x, y, width) for the current orientation, safely clamped on screen. */
+    private fun applySavedBoundsForCurrentOrientation() {
         val params = layoutParams ?: return
         val wm = windowManager ?: return
         val view = overlayRootView ?: return
+        val s = latestAppSettings
+        val landscape = isLandscape()
+        val savedW = if (landscape) s.landscapeWidthDp else s.portraitWidthDp
+        val savedX = if (landscape) s.landscapeX else s.portraitX
+        val savedY = if (landscape) s.landscapeY else s.portraitY
 
-        val displayMetrics = resources.displayMetrics
-        val screenW = displayMetrics.widthPixels
-        val screenH = displayMetrics.heightPixels
+        val metrics = resources.displayMetrics
+        val targetWidth = if (savedW > 0) clampWidth(dpToPx(savedW)) else defaultWindowWidth()
+        params.width = targetWidth
 
-        params.width = clampWidth(params.width)
-
-        val viewW = if (view.width > 0) view.width else params.width
-        val viewH = if (view.height > 0) view.height else dpToPx(140)
-
+        val viewH = if (view.height > 0) view.height else dpToPx(130)
         val minX = dpToPx(6)
-        val maxX = (screenW - viewW - dpToPx(6)).coerceAtLeast(minX)
-        val minY = dpToPx(32)
-        val maxY = (screenH - viewH - dpToPx(56)).coerceAtLeast(minY)
+        val maxX = (metrics.widthPixels - targetWidth - dpToPx(6)).coerceAtLeast(minX)
+        val minY = dpToPx(24)
+        val maxY = (metrics.heightPixels - viewH - dpToPx(36)).coerceAtLeast(minY)
 
-        params.x = params.x.coerceIn(minX, maxX)
-        params.y = params.y.coerceIn(minY, maxY)
+        params.x = if (savedX >= 0) savedX.coerceIn(minX, maxX) else ((metrics.widthPixels - targetWidth) / 2).coerceIn(minX, maxX)
+        params.y = if (savedY >= 0) savedY.coerceIn(minY, maxY) else (metrics.heightPixels - viewH - dpToPx(64)).coerceIn(minY, maxY)
 
         try {
             wm.updateViewLayout(view, params)
-        } catch (e: Exception) {
-            e.printStackTrace()
+        } catch (_: Exception) {}
+    }
+
+    /** Toggles FLAG_NOT_TOUCHABLE for true click-through lock and updates notification action. */
+    private fun setClickThroughLocked(locked: Boolean) {
+        val params = layoutParams
+        val wm = windowManager
+        val view = overlayRootView
+        _currentSettings.value = _currentSettings.value.copy(isLocked = locked)
+        if (params != null && wm != null && view != null) {
+            params.flags = if (locked) {
+                params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            } else {
+                params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            }
+            try {
+                wm.updateViewLayout(view, params)
+            } catch (_: Exception) {}
+        }
+        if (AudioCaptureService.isServiceRunning.value) {
+            NotificationHelper.updateCaptureNotification(this, isOverlayLocked = locked)
         }
     }
 
     private fun showOverlay() {
         if (overlayRootView != null) return
-        if (_currentSettings.value.isPaused) _currentSettings.value = _currentSettings.value.copy(isPaused = false)
+        _currentSettings.value = _currentSettings.value.copy(isPaused = false, isLocked = false)
+        hasAppliedInitialBounds = false
 
         val wm = windowManager ?: return
-
         val layoutFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
@@ -209,9 +228,8 @@ class FloatingSubtitleService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        val savedWidthDp = _currentSettings.value.widthDp
-        val initialWidth = if (savedWidthDp > 0) clampWidth(dpToPx(savedWidthDp)) else defaultWindowWidth()
-
+        val metrics = resources.displayMetrics
+        val initialWidth = defaultWindowWidth()
         val params = WindowManager.LayoutParams(
             initialWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -222,18 +240,13 @@ class FloatingSubtitleService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dpToPx(12)
-            y = dpToPx(120)
+            x = ((metrics.widthPixels - initialWidth) / 2).coerceAtLeast(dpToPx(6))
+            y = (metrics.heightPixels - dpToPx(200)).coerceAtLeast(dpToPx(48))
         }
         layoutParams = params
 
-        // BUG 5 FIX: Use the service-level overlayLifecycleOwner created in onCreate().
-        // The owner is initialized once and reused across show/hide cycles to preserve
-        // Compose remembered state and ViewModelStore.
         val lifecycleOwner = overlayLifecycleOwner ?: return
-
         val composeView = ComposeView(this).apply {
-            // Tapjacking guard: ignore touches while another window obscures the overlay
             filterTouchesWhenObscured = true
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindowOrReleasedFromPool)
         }
@@ -244,97 +257,105 @@ class FloatingSubtitleService : Service() {
 
         val subtitleFlow = subtitleEvents.receiveAsFlow()
         composeView.setContent {
-            val partialText by floatingPartialText.collectAsStateWithLifecycle()
-            val settings by currentSettings.collectAsStateWithLifecycle()
-            val isListening by AudioCaptureService.isServiceRunning.collectAsStateWithLifecycle()
+            MyApplicationTheme {
+                val partialText by floatingPartialText.collectAsStateWithLifecycle()
+                val settings by currentSettings.collectAsStateWithLifecycle()
+                val isListening by AudioCaptureService.isServiceRunning.collectAsStateWithLifecycle()
 
-            SubtitleOverlay(
-                subtitles = subtitleFlow,
-                partialText = partialText,
-                isListening = isListening,
-                settings = settings,
-                onSettingsChanged = { newSettings ->
-                    updateSettings(newSettings)
-                    // A slider calls this on every drag frame: save once, shortly after the last
-                    // change, in a single write. Saving every frame queued many writes whose older
-                    // values flowed back into the window and made the slider jump back.
-                    settingsSaveJob?.cancel()
-                    settingsSaveJob = settingsSaveScope.launch {
-                        delay(SETTINGS_SAVE_DELAY_MS)
-                        try {
-                            SettingsRepository(applicationContext).updateOverlaySettings(
-                                fontSizeSp = newSettings.fontSizeSp,
-                                opacity = newSettings.opacity,
-                                maxLines = newSettings.maxSubtitleLines,
-                                showOriginal = newSettings.showOriginal,
-                                lingerSeconds = newSettings.lingerTimeSeconds,
-                                textShadow = newSettings.isTextOutlineShadowEnabled,
-                                textShadowRadius = newSettings.textShadowRadius,
-                                styleCode = newSettings.style.code,
-                                rollUpHistory = newSettings.rollUpHistory,
-                                alignmentCode = newSettings.alignment.code,
-                                themeName = newSettings.theme.name,
-                                textOpacity = newSettings.textOpacity,
-                                displayModeCode = newSettings.displayMode.code
-                            )
-                        } catch (_: Exception) {}
+                SubtitleOverlay(
+                    subtitles = subtitleFlow,
+                    partialText = partialText,
+                    isListening = isListening,
+                    settings = settings,
+                    onSettingsChanged = { newSettings ->
+                        updateSettings(newSettings)
+                        settingsSaveJob?.cancel()
+                        settingsSaveJob = settingsSaveScope.launch {
+                            delay(SETTINGS_SAVE_DELAY_MS)
+                            try {
+                                SettingsRepository(applicationContext).updateOverlaySettings(
+                                    fontSizeSp = newSettings.fontSizeSp,
+                                    opacity = newSettings.opacity,
+                                    maxLines = newSettings.maxSubtitleLines,
+                                    showOriginal = newSettings.showOriginal,
+                                    lingerSeconds = newSettings.lingerTimeSeconds,
+                                    textShadow = newSettings.isTextOutlineShadowEnabled,
+                                    textShadowRadius = newSettings.textShadowRadius,
+                                    styleCode = newSettings.style.code,
+                                    rollUpHistory = newSettings.rollUpHistory,
+                                    alignmentCode = newSettings.alignment.code,
+                                    themeName = newSettings.theme.name,
+                                    textOpacity = newSettings.textOpacity,
+                                    displayModeCode = newSettings.displayMode.code,
+                                    englishColorArgb = newSettings.englishColorArgb,
+                                    chineseColorArgb = newSettings.chineseColorArgb,
+                                    backgroundColorArgb = newSettings.backgroundColorArgb,
+                                    showBorder = newSettings.showBorder,
+                                    borderColorArgb = newSettings.borderColorArgb
+                                )
+                            } catch (_: Exception) {}
+                        }
+                    },
+                    onToggleClickThroughLock = { locked -> setClickThroughLocked(locked) },
+                    onClose = {
+                        val stopCaptureIntent = Intent(this@FloatingSubtitleService, AudioCaptureService::class.java).apply {
+                            action = AudioCaptureService.ACTION_STOP_CAPTURE
+                        }
+                        startService(stopCaptureIntent)
+                        removeOverlay()
+                        stopSelf()
+                    },
+                    onMove = { dx, dy -> moveWindowBy(dx.toInt(), dy.toInt()) },
+                    onMoveEnd = {
+                        snapWindowToEdges()
+                        saveCurrentOrientationBounds()
+                    },
+                    onResizeWidth = { dx -> resizeWindowBy(dx.toInt()) },
+                    onResizeEnd = {
+                        isResizing = false
+                        saveCurrentOrientationBounds()
+                    },
+                    onControlsVisibilityChanged = { visible, controlsHeightPx ->
+                        moveWindowBy(0, if (visible) -controlsHeightPx else controlsHeightPx)
+                    },
+                    onRecognitionModeChanged = { isAccuracy ->
+                        val targetMode = if (isAccuracy) {
+                            com.example.asr.RecognitionMode.ACCURACY
+                        } else {
+                            com.example.asr.RecognitionMode.SPEED
+                        }
+                        AudioCaptureService.getModelManager(applicationContext).setMode(targetMode)
+                        settingsSaveScope.launch {
+                            try {
+                                AudioCaptureService.getSpeechEngine(applicationContext).initEngine()
+                            } catch (_: Exception) {}
+                        }
+                    },
+                    onNoiseReductionChanged = { enabled ->
+                        val code = if (enabled) {
+                            com.example.audio.NoiseReduction.NORMAL.code
+                        } else {
+                            com.example.audio.NoiseReduction.OFF.code
+                        }
+                        settingsSaveScope.launch {
+                            try {
+                                SettingsRepository(applicationContext).updateNoiseReduction(code)
+                            } catch (_: Exception) {}
+                        }
+                    },
+                    onTranslationEngineChanged = { engineType ->
+                        AudioCaptureService.getTranslatorEngine(applicationContext).setTranslationEngine(engineType)
+                        settingsSaveScope.launch {
+                            try {
+                                SettingsRepository(applicationContext).updateTranslationEngine(engineType.code)
+                            } catch (_: Exception) {}
+                        }
                     }
-                },
-                onClose = {
-                    val stopCaptureIntent = Intent(this@FloatingSubtitleService, AudioCaptureService::class.java).apply {
-                        action = AudioCaptureService.ACTION_STOP_CAPTURE
-                    }
-                    startService(stopCaptureIntent)
-                    removeOverlay()
-                    stopSelf()
-                },
-                onMove = { dx, dy -> moveWindowBy(dx.toInt(), dy.toInt()) },
-                onMoveEnd = { snapWindowToEdges() },
-                onResizeWidth = { dx -> resizeWindowBy(dx.toInt()) },
-                onResizeEnd = { saveWindowWidth() },
-                onControlsVisibilityChanged = { visible, controlsHeightPx ->
-                    // Keep the subtitles at the same place on screen when the top bar hides or returns
-                    moveWindowBy(0, if (visible) -controlsHeightPx else controlsHeightPx)
-                },
-                onRecognitionModeChanged = { isAccuracy ->
-                    val targetMode = if (isAccuracy) {
-                        com.example.asr.RecognitionMode.ACCURACY
-                    } else {
-                        com.example.asr.RecognitionMode.SPEED
-                    }
-                    AudioCaptureService.getModelManager(applicationContext).setMode(targetMode)
-                    settingsSaveScope.launch {
-                        try {
-                            AudioCaptureService.getSpeechEngine(applicationContext).initEngine()
-                        } catch (_: Exception) {}
-                    }
-                },
-                onNoiseReductionChanged = { enabled ->
-                    val code = if (enabled) {
-                        com.example.audio.NoiseReduction.NORMAL.code
-                    } else {
-                        com.example.audio.NoiseReduction.OFF.code
-                    }
-                    settingsSaveScope.launch {
-                        try {
-                            SettingsRepository(applicationContext).updateNoiseReduction(code)
-                        } catch (_: Exception) {}
-                    }
-                },
-                onTranslationEngineChanged = { engineType ->
-                    AudioCaptureService.getTranslatorEngine(applicationContext).setTranslationEngine(engineType)
-                    settingsSaveScope.launch {
-                        try {
-                            SettingsRepository(applicationContext).updateTranslationEngine(engineType.code)
-                        } catch (_: Exception) {}
-                    }
-                }
-            )
+                )
+            }
         }
 
         overlayRootView = composeView
-        // More lines make the window taller, which could push it past the bottom of the screen:
-        // nudge it back on screen whenever its height changes (moveWindowBy keeps it in bounds)
         composeView.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
             if (bottom - top != oldBottom - oldTop) moveWindowBy(0, 0)
         }
@@ -349,14 +370,6 @@ class FloatingSubtitleService : Service() {
         }
     }
 
-    /**
-     * Actively observes transcription and translation streams in serviceScope.
-     * Tied to FloatingSubtitleService lifecycle so updates continue seamlessly
-     * when the main activity is in the background.
-     *
-     * Throttles/debounces updates (minimum 80ms interval) to prevent rapid micro-recompositions
-     * and eliminate overlay jitter & window thrashing.
-     */
     private fun startObservingTranscripts() {
         val translator = AudioCaptureService.getTranslatorEngine(this)
         val speech = AudioCaptureService.getSpeechEngine(this)
@@ -365,10 +378,16 @@ class FloatingSubtitleService : Service() {
         settingsCollectJob = serviceScope.launch {
             try {
                 SettingsRepository(this@FloatingSubtitleService).settingsFlow.collect { appSettings ->
+                    latestAppSettings = appSettings
                     _currentSettings.value = _currentSettings.value.copy(
                         fontSizeSp = appSettings.fontSizeSp,
                         opacity = appSettings.overlayOpacity,
                         textOpacity = appSettings.textOpacity,
+                        englishColorArgb = appSettings.englishColorArgb,
+                        chineseColorArgb = appSettings.chineseColorArgb,
+                        backgroundColorArgb = appSettings.backgroundColorArgb,
+                        showBorder = appSettings.showBorder,
+                        borderColorArgb = appSettings.borderColorArgb,
                         displayMode = SubtitleDisplayMode.fromCode(appSettings.displayMode),
                         maxSubtitleLines = appSettings.maxDisplayLines,
                         maxLines = appSettings.maxDisplayLines,
@@ -384,9 +403,9 @@ class FloatingSubtitleService : Service() {
                         alignment = SubtitleAlignment.fromCode(appSettings.subtitleAlignment),
                         theme = OverlayTheme.entries.firstOrNull { it.name == appSettings.overlayTheme } ?: OverlayTheme.CINEMA_DARK
                     )
-                    // Apply a saved width (e.g. on first show), unless the user is resizing right now
-                    if (!isResizing && appSettings.overlayWidthDp > 0) {
-                        setWindowWidth(dpToPx(appSettings.overlayWidthDp))
+                    if (!hasAppliedInitialBounds && !isResizing) {
+                        hasAppliedInitialBounds = true
+                        applySavedBoundsForCurrentOrientation()
                     }
                 }
             } catch (_: Exception) {}
@@ -399,30 +418,9 @@ class FloatingSubtitleService : Service() {
             }
         }
 
-        // Immediately hydrate initial values from translator engine if available
-        // Status results (pack missing, detecting language, failed) are not subtitles
-        translator.latestTranslation.value?.takeIf {
-            AudioCaptureService.isServiceRunning.value &&
-                it.status.isTranslation &&
-                SpeechValidator.isGenuineSpeech(it.translatedText) &&
-                subtitleOrderGate.accept(it)
-        }?.let { initial ->
-            val original = if (SpeechValidator.isGenuineSpeech(initial.originalText) && speech.isConfirmedAsrEvent(initial.originalText)) {
-                initial.originalText
-            } else {
-                ""
-            }
-            subtitleEvents.trySend(OverlaySubtitle(original, initial.translatedText, initial.isFinal, initial.utteranceId))
-        }
-
-        // Direct State Emission: Synchronize _floatingTranslatedText and _floatingOriginalText immediately
-        // on Dispatchers.Main.immediate without artificial throttling or delay pauses.
-        // Pure speech validation ensures status strings never pollute display states.
         translationCollectJob?.cancel()
         translationCollectJob = serviceScope.launch(Dispatchers.Main.immediate) {
             translator.translationFlow.collect { result ->
-                // Status messages are not subtitles; allow empty translatedText so English still displays
-                // smoothly when offline without ML Kit pack.
                 if (!_currentSettings.value.isPaused &&
                     result.status.isTranslation &&
                     SpeechValidator.isGenuineSpeech(result.originalText) &&
@@ -452,27 +450,31 @@ class FloatingSubtitleService : Service() {
         } catch (e: Exception) {
             e.printStackTrace()
         } finally {
-            // BUG 5 FIX: Do NOT destroy the lifecycle owner here — it is now service-scoped.
-            // Destroying it on removeOverlay would wipe the ViewModelStore, resetting all
-            // Compose remembered state the next time showOverlay() is called.
             overlayRootView = null
+            _floatingPartialText.value = ""
             _isOverlayActive.value = false
+            if (_currentSettings.value.isLocked) {
+                _currentSettings.value = _currentSettings.value.copy(isLocked = false)
+                if (AudioCaptureService.isServiceRunning.value) {
+                    NotificationHelper.updateCaptureNotification(this, isOverlayLocked = false)
+                }
+            }
         }
     }
 
-    // ---- Window position and size ----
-
     private var isResizing = false
 
-    private fun defaultWindowWidth(): Int =
-        (resources.displayMetrics.widthPixels * 0.92f).toInt().coerceAtMost(dpToPx(440))
+    private fun defaultWindowWidth(): Int {
+        val ratio = if (isLandscape()) 0.72f else 0.92f
+        val maxDp = if (isLandscape()) 620 else 440
+        return (resources.displayMetrics.widthPixels * ratio).toInt().coerceAtMost(dpToPx(maxDp))
+    }
 
     private fun clampWidth(widthPx: Int): Int {
         val maxW = resources.displayMetrics.widthPixels - dpToPx(8)
         return widthPx.coerceIn(dpToPx(MIN_WINDOW_WIDTH_DP).coerceAtMost(maxW), maxW)
     }
 
-    /** Moves the window, keeping it fully on screen. */
     private fun moveWindowBy(dx: Int, dy: Int) {
         val p = layoutParams ?: return
         val w = windowManager ?: return
@@ -491,7 +493,6 @@ class FloatingSubtitleService : Service() {
         } catch (_: Exception) {}
     }
 
-    /** After a drag, a window released close to a side edge sticks to it. */
     private fun snapWindowToEdges() {
         val p = layoutParams ?: return
         val w = windowManager ?: return
@@ -499,7 +500,7 @@ class FloatingSubtitleService : Service() {
         val viewW = root.width.takeIf { it > 0 } ?: p.width
         val minX = dpToPx(4)
         val maxX = (resources.displayMetrics.widthPixels - viewW - dpToPx(4)).coerceAtLeast(minX)
-        val snapMargin = dpToPx(24)
+        val snapMargin = dpToPx(20)
         p.x = when {
             p.x < minX + snapMargin -> minX
             p.x > maxX - snapMargin -> maxX
@@ -510,7 +511,6 @@ class FloatingSubtitleService : Service() {
         } catch (_: Exception) {}
     }
 
-    /** Resizing from the bottom-right corner: the left edge stays, the width follows the finger. */
     private fun resizeWindowBy(dx: Int) {
         val p = layoutParams ?: return
         isResizing = true
@@ -526,7 +526,6 @@ class FloatingSubtitleService : Service() {
         val newWidth = clampWidth(widthPx)
         if (newWidth == p.width) return
         p.width = newWidth
-        // Keep the right edge on screen
         val maxX = (resources.displayMetrics.widthPixels - newWidth - dpToPx(4)).coerceAtLeast(dpToPx(4))
         if (p.x > maxX) p.x = maxX
         try {
@@ -534,22 +533,20 @@ class FloatingSubtitleService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun saveWindowWidth() {
-        isResizing = false
-        val widthPx = layoutParams?.width ?: return
-        val widthDp = (widthPx / resources.displayMetrics.density).toInt()
-        _currentSettings.value = _currentSettings.value.copy(widthDp = widthDp)
-        serviceScope.launch {
+    private fun saveCurrentOrientationBounds() {
+        val p = layoutParams ?: return
+        val widthDp = (p.width / resources.displayMetrics.density).toInt()
+        val landscape = isLandscape()
+        val x = p.x
+        val y = p.y
+        settingsSaveScope.launch {
             try {
-                SettingsRepository(this@FloatingSubtitleService).updateOverlayWidth(widthDp)
+                SettingsRepository(applicationContext).updateOverlayBounds(landscape, x, y, widthDp)
             } catch (_: Exception) {}
         }
     }
 
-    private fun dpToPx(dp: Int): Int {
-        val density = resources.displayMetrics.density
-        return (dp * density).toInt()
-    }
+    private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
         translationCollectJob?.cancel()
@@ -558,7 +555,6 @@ class FloatingSubtitleService : Service() {
         modeCollectJob?.cancel()
         serviceScope.cancel()
         removeOverlay()
-        // BUG 5 FIX: Destroy the service-level lifecycle owner only when the service truly stops.
         overlayLifecycleOwner?.onDestroy()
         overlayLifecycleOwner = null
         super.onDestroy()

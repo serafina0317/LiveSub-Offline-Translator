@@ -171,14 +171,14 @@ class SpeechRecognizerEngine(
         private const val VOSK_CHUNK_BYTES = VOSK_CHUNK_SAMPLES * 2
 
         const val CHUNK_SIZE_SAMPLES = 1600
-        // Tuned for responsive English streaming: 0.45s trailing pause ends a sentence,
-        // and continuous speech is soft-split around 6.5s or 18 words to prevent lower-zone overflow.
-        const val DEFAULT_SILENCE_ENDPOINT_DELAY = 0.45f
-        const val DEFAULT_MAX_UTTERANCE_WINDOW = 6.5f
+        // Tuned to avoid chopping movie/game lines mid-sentence: 0.85s default trailing silence,
+        // soft-split safeguard around 8s or 20 words.
+        const val DEFAULT_SILENCE_ENDPOINT_DELAY = 0.85f
+        const val DEFAULT_MAX_UTTERANCE_WINDOW = 8.0f
         const val DEFAULT_NO_SPEECH_RESTART_DELAY = 1.2f
         const val DEFAULT_MIN_SENTENCE_LENGTH = 0.0f
-        const val SOFT_SPLIT_MAX_DURATION_MS = 6_500L
-        const val SOFT_SPLIT_MAX_WORDS = 18
+        const val SOFT_SPLIT_MAX_DURATION_MS = 8_000L
+        const val SOFT_SPLIT_MAX_WORDS = 20
 
         internal fun countWords(text: String): Int =
             text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
@@ -402,8 +402,7 @@ class SpeechRecognizerEngine(
 
             val isAccuracyModel = resolved.model.mode == RecognitionMode.ACCURACY
             val wanted = if (isAccuracyModel) {
-                // Endpoint settings don't apply: the speech detector finds the phrases
-                LoadedConfig(resolved.modelId, 0f, 0f, 0f, 0f, languageHintFor(resolved.model))
+                LoadedConfig(resolved.modelId, silenceEndpointDelay, 0f, 0f, 0f, languageHintFor(resolved.model))
             } else {
                 LoadedConfig(resolved.modelId, silenceEndpointDelay, maxUtteranceWindow, noSpeechRestartDelay, minSentenceLength)
             }
@@ -421,6 +420,7 @@ class SpeechRecognizerEngine(
                         resolved.model,
                         resolved.files,
                         wanted.languageHint,
+                        minSilenceSec = wanted.silenceEndpointDelay,
                         guardVadLoad = { load -> loadNative(ModelManager.VAD_DIR) { load() } },
                         guardModelLoad = { load -> loadNative(resolved.modelId) { load() } }
                     )

@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -26,8 +27,8 @@ data class AppSettings(
     val noiseGateThreshold: Float = 0f, // 0 = off. Range 0.000 to 0.050
 
     // ---- Developer: recognition and translation ----
-    val silenceEndpointDelay: Float = 0.45f, // seconds, 0.3 to 2.5 (tuned 0.4-0.5s for responsive streaming)
-    val maxUtteranceWindow: Float = 6.5f,    // seconds, 5 to 25 (soft-split safeguard around 6-7s)
+    val silenceEndpointDelay: Float = 0.85f, // seconds: Fast 0.55s / Standard 0.85s (default) / Movie Slow 1.25s
+    val maxUtteranceWindow: Float = 8.0f,    // seconds, 5 to 25 (soft-split safeguard)
     val noSpeechRestartDelay: Float = 1.2f, // seconds, 0.5 to 3.0: no words -> fresh stream
     val minSentenceLength: Float = 0.0f,    // seconds, 0 to 3: shortest sentence a pause may end
     val singleCharacterMode: Int = 0, // 0 join to next sentence, 1 drop, 2 keep as its own line
@@ -38,26 +39,38 @@ data class AppSettings(
     val isDebugAudioRecordingEnabled: Boolean = false, // saves recognizer input to files/debug
 
     // ---- User: recognition ----
-    // NoiseReduction code: 0 off, 1 normal (some original audio mixed back in), 2 strong
-    val noiseReduction: Int = com.example.audio.NoiseReduction.DEFAULT.code,
-    // Free translation engine code: 0 Bing CN (default), 1 ML Kit Offline, 2 Google Online
-    val translationEngine: Int = com.example.translate.TranslationEngineType.BING_CN.code,
+    // NoiseReduction code: 0 off (default for video/game audio), 1 normal, 2 strong
+    val noiseReduction: Int = com.example.audio.NoiseReduction.OFF.code,
+    // Free translation engine code: 0 Smart Auto (Bing + OPUS-MT offline fallback)
+    val translationEngine: Int = com.example.translate.TranslationEngineType.SMART_AUTO.code,
 
     // ---- User: subtitles ----
-    val subtitleLingerTimeSeconds: Float = 0.0f, // 1 to 10 s, or 0 for "keep on screen"
-    val overlayOpacity: Float = 0.85f, // 0.00 to 1.00
-    val textOpacity: Float = 1.0f, // 0.30 to 1.00
-    val fontSizeSp: Float = 18.0f, // 12 to 28
+    val subtitleLingerTimeSeconds: Float = 0.0f, // 0 = keep on screen
+    val overlayOpacity: Float = 0.0f, // 0.00 to 0.90 (default 0% = pure borderless transparent)
+    val textOpacity: Float = 1.0f, // 0.50 to 1.00
+    val fontSizeSp: Float = 19.0f, // 12 to 30
+    val englishColorArgb: Long = com.example.overlay.DEFAULT_ENGLISH_COLOR_ARGB,
+    val chineseColorArgb: Long = com.example.overlay.DEFAULT_CHINESE_COLOR_ARGB,
+    val backgroundColorArgb: Long = com.example.overlay.DEFAULT_BACKGROUND_COLOR_ARGB,
+    val showBorder: Boolean = false,
+    val borderColorArgb: Long = com.example.overlay.DEFAULT_BORDER_COLOR_ARGB,
     val maxDisplayLines: Int = 2, // 1 to MAX_OVERLAY_LINES
-    // Roll-up style: past subtitles kept to scroll back to
+    // Roll-up style: past subtitles kept in memory (400 ephemeral sentences)
     val rollUpHistory: Int = com.example.overlay.DEFAULT_ROLL_UP_HISTORY,
-    val displayMode: Int = com.example.overlay.SubtitleDisplayMode.BILINGUAL.code, // 0 bilingual, 1 en only, 2 zh only
+    val displayMode: Int = com.example.overlay.SubtitleDisplayMode.BILINGUAL.code,
     val showOriginalSpeech: Boolean = true,
-    val subtitleStyle: Int = 1, // SubtitleStyle code: 0 movie cards, 1 roll-up, 2 live
-    val subtitleAlignment: Int = 0,
+    val subtitleStyle: Int = 1,
+    val subtitleAlignment: Int = com.example.overlay.SubtitleAlignment.CENTER.code,
     val overlayTheme: String = "",
-    val isAutoOverlayEnabled: Boolean = true, // open the floating subtitles when capture starts
-    val overlayWidthDp: Int = 0, // floating window width set by resizing; 0 = automatic
+    val isAutoOverlayEnabled: Boolean = true,
+    val overlayWidthDp: Int = 0,
+    // Independent Portrait & Landscape floating window geometry (-1 = unset)
+    val portraitX: Int = -1,
+    val portraitY: Int = -1,
+    val portraitWidthDp: Int = 0,
+    val landscapeX: Int = -1,
+    val landscapeY: Int = -1,
+    val landscapeWidthDp: Int = 0,
 
     // ---- Developer: subtitle rendering ----
     val isTextOutlineShadowEnabled: Boolean = true,
@@ -94,6 +107,11 @@ class SettingsRepository(context: Context) {
         val KEY_OPACITY = floatPreferencesKey("pref_opacity")
         val KEY_TEXT_OPACITY = floatPreferencesKey("pref_text_opacity")
         val KEY_FONT_SIZE = floatPreferencesKey("pref_font_size")
+        val KEY_ENGLISH_COLOR = longPreferencesKey("pref_english_color_argb")
+        val KEY_CHINESE_COLOR = longPreferencesKey("pref_chinese_color_argb")
+        val KEY_BG_COLOR = longPreferencesKey("pref_bg_color_argb")
+        val KEY_SHOW_BORDER = booleanPreferencesKey("pref_show_border")
+        val KEY_BORDER_COLOR = longPreferencesKey("pref_border_color_argb")
         val KEY_MAX_LINES = intPreferencesKey("pref_max_lines")
         val KEY_DISPLAY_MODE = intPreferencesKey("pref_display_mode")
         val KEY_SHOW_ORIGINAL = booleanPreferencesKey("pref_show_original")
@@ -102,6 +120,12 @@ class SettingsRepository(context: Context) {
         val KEY_SUBTITLE_STYLE = intPreferencesKey("pref_subtitle_style")
         val KEY_AUTO_OVERLAY = booleanPreferencesKey("pref_auto_overlay")
         val KEY_OVERLAY_WIDTH = intPreferencesKey("pref_overlay_width_dp")
+        val KEY_PORTRAIT_X = intPreferencesKey("pref_portrait_x")
+        val KEY_PORTRAIT_Y = intPreferencesKey("pref_portrait_y")
+        val KEY_PORTRAIT_W = intPreferencesKey("pref_portrait_w_dp")
+        val KEY_LANDSCAPE_X = intPreferencesKey("pref_landscape_x")
+        val KEY_LANDSCAPE_Y = intPreferencesKey("pref_landscape_y")
+        val KEY_LANDSCAPE_W = intPreferencesKey("pref_landscape_w_dp")
         val KEY_ROLL_UP_HISTORY = intPreferencesKey("pref_roll_up_history")
         val KEY_TEXT_OUTLINE_SHADOW = booleanPreferencesKey("pref_text_outline_shadow")
         val KEY_TEXT_SHADOW_RADIUS = floatPreferencesKey("pref_text_shadow_radius")
@@ -128,9 +152,14 @@ class SettingsRepository(context: Context) {
             noiseReduction = preferences[PreferencesKeys.KEY_NOISE_REDUCTION] ?: d.noiseReduction,
             translationEngine = preferences[PreferencesKeys.KEY_TRANSLATION_ENGINE] ?: d.translationEngine,
             subtitleLingerTimeSeconds = preferences[PreferencesKeys.KEY_LINGER_TIME] ?: d.subtitleLingerTimeSeconds,
-            overlayOpacity = preferences[PreferencesKeys.KEY_OPACITY] ?: d.overlayOpacity,
-            textOpacity = (preferences[PreferencesKeys.KEY_TEXT_OPACITY] ?: d.textOpacity).coerceIn(0.3f, 1.0f),
+            overlayOpacity = (preferences[PreferencesKeys.KEY_OPACITY] ?: d.overlayOpacity).coerceIn(0.0f, 0.9f),
+            textOpacity = (preferences[PreferencesKeys.KEY_TEXT_OPACITY] ?: d.textOpacity).coerceIn(0.5f, 1.0f),
             fontSizeSp = preferences[PreferencesKeys.KEY_FONT_SIZE] ?: d.fontSizeSp,
+            englishColorArgb = preferences[PreferencesKeys.KEY_ENGLISH_COLOR] ?: d.englishColorArgb,
+            chineseColorArgb = preferences[PreferencesKeys.KEY_CHINESE_COLOR] ?: d.chineseColorArgb,
+            backgroundColorArgb = preferences[PreferencesKeys.KEY_BG_COLOR] ?: d.backgroundColorArgb,
+            showBorder = preferences[PreferencesKeys.KEY_SHOW_BORDER] ?: d.showBorder,
+            borderColorArgb = preferences[PreferencesKeys.KEY_BORDER_COLOR] ?: d.borderColorArgb,
             maxDisplayLines = (preferences[PreferencesKeys.KEY_MAX_LINES] ?: d.maxDisplayLines)
                 .coerceIn(1, com.example.overlay.MAX_OVERLAY_LINES),
             rollUpHistory = (preferences[PreferencesKeys.KEY_ROLL_UP_HISTORY] ?: d.rollUpHistory)
@@ -149,6 +178,12 @@ class SettingsRepository(context: Context) {
             overlayTheme = preferences[PreferencesKeys.KEY_OVERLAY_THEME] ?: d.overlayTheme,
             isAutoOverlayEnabled = preferences[PreferencesKeys.KEY_AUTO_OVERLAY] ?: d.isAutoOverlayEnabled,
             overlayWidthDp = preferences[PreferencesKeys.KEY_OVERLAY_WIDTH] ?: d.overlayWidthDp,
+            portraitX = preferences[PreferencesKeys.KEY_PORTRAIT_X] ?: d.portraitX,
+            portraitY = preferences[PreferencesKeys.KEY_PORTRAIT_Y] ?: d.portraitY,
+            portraitWidthDp = preferences[PreferencesKeys.KEY_PORTRAIT_W] ?: d.portraitWidthDp,
+            landscapeX = preferences[PreferencesKeys.KEY_LANDSCAPE_X] ?: d.landscapeX,
+            landscapeY = preferences[PreferencesKeys.KEY_LANDSCAPE_Y] ?: d.landscapeY,
+            landscapeWidthDp = preferences[PreferencesKeys.KEY_LANDSCAPE_W] ?: d.landscapeWidthDp,
             isTextOutlineShadowEnabled = preferences[PreferencesKeys.KEY_TEXT_OUTLINE_SHADOW] ?: d.isTextOutlineShadowEnabled,
             textShadowRadius = preferences[PreferencesKeys.KEY_TEXT_SHADOW_RADIUS] ?: d.textShadowRadius
         )
@@ -282,13 +317,23 @@ class SettingsRepository(context: Context) {
             com.example.overlay.SubtitleDisplayMode.BILINGUAL.code
         } else {
             com.example.overlay.SubtitleDisplayMode.CHINESE_ONLY.code
-        }
+        },
+        englishColorArgb: Long = com.example.overlay.DEFAULT_ENGLISH_COLOR_ARGB,
+        chineseColorArgb: Long = com.example.overlay.DEFAULT_CHINESE_COLOR_ARGB,
+        backgroundColorArgb: Long = com.example.overlay.DEFAULT_BACKGROUND_COLOR_ARGB,
+        showBorder: Boolean = false,
+        borderColorArgb: Long = com.example.overlay.DEFAULT_BORDER_COLOR_ARGB
     ) {
         appContext.dataStore.edit {
             it[PreferencesKeys.KEY_OVERLAY_THEME] = themeName
             it[PreferencesKeys.KEY_FONT_SIZE] = fontSizeSp
-            it[PreferencesKeys.KEY_OPACITY] = opacity
-            it[PreferencesKeys.KEY_TEXT_OPACITY] = textOpacity.coerceIn(0.3f, 1.0f)
+            it[PreferencesKeys.KEY_OPACITY] = opacity.coerceIn(0.0f, 0.9f)
+            it[PreferencesKeys.KEY_TEXT_OPACITY] = textOpacity.coerceIn(0.5f, 1.0f)
+            it[PreferencesKeys.KEY_ENGLISH_COLOR] = englishColorArgb
+            it[PreferencesKeys.KEY_CHINESE_COLOR] = chineseColorArgb
+            it[PreferencesKeys.KEY_BG_COLOR] = backgroundColorArgb
+            it[PreferencesKeys.KEY_SHOW_BORDER] = showBorder
+            it[PreferencesKeys.KEY_BORDER_COLOR] = borderColorArgb
             it[PreferencesKeys.KEY_MAX_LINES] = maxLines
             it[PreferencesKeys.KEY_DISPLAY_MODE] = displayModeCode
             it[PreferencesKeys.KEY_SHOW_ORIGINAL] = showOriginal
@@ -299,6 +344,40 @@ class SettingsRepository(context: Context) {
             it[PreferencesKeys.KEY_ROLL_UP_HISTORY] = rollUpHistory
             it[PreferencesKeys.KEY_SUBTITLE_ALIGNMENT] = alignmentCode
         }
+    }
+
+    suspend fun updateOverlayBounds(isLandscape: Boolean, x: Int, y: Int, widthDp: Int) {
+        appContext.dataStore.edit {
+            if (isLandscape) {
+                it[PreferencesKeys.KEY_LANDSCAPE_X] = x
+                it[PreferencesKeys.KEY_LANDSCAPE_Y] = y
+                if (widthDp > 0) it[PreferencesKeys.KEY_LANDSCAPE_W] = widthDp
+            } else {
+                it[PreferencesKeys.KEY_PORTRAIT_X] = x
+                it[PreferencesKeys.KEY_PORTRAIT_Y] = y
+                if (widthDp > 0) it[PreferencesKeys.KEY_PORTRAIT_W] = widthDp
+            }
+        }
+    }
+
+    suspend fun updateEnglishColor(argb: Long) {
+        appContext.dataStore.edit { it[PreferencesKeys.KEY_ENGLISH_COLOR] = argb }
+    }
+
+    suspend fun updateChineseColor(argb: Long) {
+        appContext.dataStore.edit { it[PreferencesKeys.KEY_CHINESE_COLOR] = argb }
+    }
+
+    suspend fun updateBackgroundColor(argb: Long) {
+        appContext.dataStore.edit { it[PreferencesKeys.KEY_BG_COLOR] = argb }
+    }
+
+    suspend fun updateShowBorder(show: Boolean) {
+        appContext.dataStore.edit { it[PreferencesKeys.KEY_SHOW_BORDER] = show }
+    }
+
+    suspend fun updateBorderColor(argb: Long) {
+        appContext.dataStore.edit { it[PreferencesKeys.KEY_BORDER_COLOR] = argb }
     }
 
     suspend fun updateRollUpHistory(count: Int) {
@@ -334,6 +413,11 @@ class SettingsRepository(context: Context) {
                 PreferencesKeys.KEY_OPACITY,
                 PreferencesKeys.KEY_TEXT_OPACITY,
                 PreferencesKeys.KEY_FONT_SIZE,
+                PreferencesKeys.KEY_ENGLISH_COLOR,
+                PreferencesKeys.KEY_CHINESE_COLOR,
+                PreferencesKeys.KEY_BG_COLOR,
+                PreferencesKeys.KEY_SHOW_BORDER,
+                PreferencesKeys.KEY_BORDER_COLOR,
                 PreferencesKeys.KEY_MAX_LINES,
                 PreferencesKeys.KEY_DISPLAY_MODE,
                 PreferencesKeys.KEY_SHOW_ORIGINAL,

@@ -402,6 +402,8 @@ class ModelManager(private val context: Context) {
         const val DEFAULT_MODEL_ID = "kroko_en"
         const val DEFAULT_ACCURATE_MODEL_ID = "moonshine_en"
         const val BUNDLED_ASSETS_DIR = "bundled_models"
+        // Built-in open-source offline En->Zh translation model (OPUS-MT quantized ONNX)
+        const val MT_EN_ZH_DIR = "_mt_en_zh"
 
         // Whisper can be locked to any language code it knows; this marker means "any"
         val WHISPER_ANY_LANGUAGE = listOf("*")
@@ -455,10 +457,10 @@ class ModelManager(private val context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val selectionLock = Any()
 
-    // Speed or Accuracy. Each mode remembers its own selected model.
+    // Speed or Accuracy. Default to ACCURACY (Moonshine English) for best accuracy & punctuation.
     private val _mode = MutableStateFlow(
         prefs.getString(KEY_MODE, null)?.let { saved -> RecognitionMode.entries.firstOrNull { it.name == saved } }
-            ?: RecognitionMode.SPEED
+            ?: RecognitionMode.ACCURACY
     )
     val mode: StateFlow<RecognitionMode> = _mode.asStateFlow()
 
@@ -577,6 +579,7 @@ class ModelManager(private val context: Context) {
                     "moonshine_en" -> "英文高精短句模型"
                     VAD_DIR -> "语音端点检测模型"
                     DENOISER_DIR -> "人声降噪模型"
+                    MT_EN_ZH_DIR -> "开源离线翻译模型"
                     else -> subdir
                 }
                 for (fileName in files) {
@@ -728,7 +731,7 @@ class ModelManager(private val context: Context) {
                     Log.i(TAG, "Deleting legacy flat model folder (retired model)")
                     legacyDir.deleteRecursively()
                 }
-                val knownIds = availableModels.map { it.id }.toSet() + VAD_DIR + DENOISER_DIR
+                val knownIds = availableModels.map { it.id }.toSet() + VAD_DIR + DENOISER_DIR + MT_EN_ZH_DIR
                 getModelsDirectory().listFiles()?.forEach { dir ->
                     if (dir.isDirectory && dir.name !in knownIds) {
                         if (dir.name.endsWith(STAGING_SUFFIX)) {

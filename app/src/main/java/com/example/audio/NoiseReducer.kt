@@ -23,7 +23,8 @@ enum class NoiseReduction(val code: Int, val label: String) {
         }
 
     companion object {
-        val DEFAULT = NORMAL
+        // Default OFF for clean video/game internal audio to prevent swallowing soft English consonants
+        val DEFAULT = OFF
 
         fun fromCode(code: Int): NoiseReduction = entries.firstOrNull { it.code == code } ?: DEFAULT
     }

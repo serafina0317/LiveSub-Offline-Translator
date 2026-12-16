@@ -12,56 +12,48 @@ enum class OverlayTheme(
     val borderColor: Color
 ) {
     CINEMA_DARK(
-        title = "Cinema Dark",
-        backgroundColor = Color(0xDD0F172A), // Translucent obsidian / deep charcoal
-        textColor = Color(0xFFF8FAFC),       // Crisp high-contrast pure white
-        originalTextColor = Color(0xFF94A3B8), // Muted slate gray
-        headerColor = Color(0xEB1E293B),
-        borderColor = Color(0x3338BDF8)
+        title = "深雾夜蓝",
+        backgroundColor = Color(0xFF141E2B),
+        textColor = Color(0xFFF5F7FA),
+        originalTextColor = Color(0xFFDCE4EE),
+        headerColor = Color(0xE6141E2B),
+        borderColor = Color(0x55FFFFFF)
     ),
     OLED_BLACK(
-        title = "OLED Black",
-        backgroundColor = Color(0xF2000000),
+        title = "炭黑",
+        backgroundColor = Color(0xFF0A0D12),
         textColor = Color(0xFFFFFFFF),
-        originalTextColor = Color(0xFF9CA3AF),
-        headerColor = Color(0xFF111111),
-        borderColor = Color(0x33FFFFFF)
+        originalTextColor = Color(0xFFDCE4EE),
+        headerColor = Color(0xE60A0D12),
+        borderColor = Color(0x55FFFFFF)
     ),
     FROST_CLEAN(
-        title = "Frost Clean",
-        backgroundColor = Color(0xDCE2E8F0), // Translucent white with dark text
-        textColor = Color(0xFF0F172A),
-        originalTextColor = Color(0xFF475569),
-        headerColor = Color(0xE6F8FAFC),
-        borderColor = Color(0x4094A3B8)
+        title = "暖深灰",
+        backgroundColor = Color(0xFF1F1E1C),
+        textColor = Color(0xFFFAF6EC),
+        originalTextColor = Color(0xFFE2DDD2),
+        headerColor = Color(0xE61F1E1C),
+        borderColor = Color(0x70D8C8A8)
     ),
     NEON_CYBER(
-        title = "Neon Cyber",
-        backgroundColor = Color(0xDE090D16),
-        textColor = Color(0xFF00F5FF),
-        originalTextColor = Color(0xFFF43F5E),
-        headerColor = Color(0xEB0F172A),
-        borderColor = Color(0x6000F5FF)
+        title = "墨绿灰",
+        backgroundColor = Color(0xFF132220),
+        textColor = Color(0xFFCFE2D6),
+        originalTextColor = Color(0xFFDCE4EE),
+        headerColor = Color(0xE6132220),
+        borderColor = Color(0x70D6E6F5)
     ),
     @Deprecated("Deprecated in favor of CINEMA_DARK", ReplaceWith("CINEMA_DARK"))
     AMBER_GOLD(
-        title = "Anime Amber",
-        backgroundColor = Color(0xDD0F172A),
-        textColor = Color(0xFFF8FAFC),
-        originalTextColor = Color(0xFF94A3B8),
-        headerColor = Color(0xEB1E293B),
-        borderColor = Color(0x3338BDF8)
+        title = "深雾夜蓝",
+        backgroundColor = Color(0xFF141E2B),
+        textColor = Color(0xFFF5F7FA),
+        originalTextColor = Color(0xFFDCE4EE),
+        headerColor = Color(0xE6141E2B),
+        borderColor = Color(0x55FFFFFF)
     )
 }
 
-/**
- * How subtitles are presented (the three standard caption styles):
- * - MOVIE (pop-on): a card fills the box, holds for reading, then is replaced.
- * - ROLL_UP: sentences stack, newest at the bottom; older lines roll up and fade. Can be
- *   scrolled back. The usual style for live TV and fast speech.
- * - LIVE (paint-on): the current sentence is rewritten in place as words arrive.
- * [code] is what is stored in settings.
- */
 enum class SubtitleStyle(val code: Int) {
     MOVIE(0), ROLL_UP(1), LIVE(2);
 
@@ -71,17 +63,13 @@ enum class SubtitleStyle(val code: Int) {
 }
 
 enum class SubtitleAlignment(val code: Int, val label: String) {
-    AUTO(0, "Auto"), LEFT(1, "Left"), CENTER(2, "Center"), RIGHT(3, "Right");
+    AUTO(0, "自动"), LEFT(1, "左对齐"), CENTER(2, "居中"), RIGHT(3, "右对齐");
 
     companion object {
         fun fromCode(code: Int): SubtitleAlignment = entries.firstOrNull { it.code == code } ?: AUTO
     }
 }
 
-/**
- * Which language lines to display in the floating subtitle overlay.
- * BILINGUAL is the default: English (original) on top as primary, Chinese (translation) below as secondary.
- */
 enum class SubtitleDisplayMode(val code: Int, val label: String) {
     BILINGUAL(0, "双语"),
     ENGLISH_ONLY(1, "仅英文"),
@@ -92,7 +80,58 @@ enum class SubtitleDisplayMode(val code: Int, val label: String) {
     }
 }
 
-/** Most subtitle lines the window can show at once. */
+/** Three-level speech pacing presets controlling sentence-end silence threshold. */
+enum class SpeechPacing(val code: Int, val label: String, val silenceSec: Float) {
+    FAST(0, "快语速（播客）", 0.55f),
+    STANDARD(1, "标准（默认）", 0.85f),
+    SLOW_MOVIE(2, "电影慢语速", 1.25f);
+
+    companion object {
+        fun fromSilence(sec: Float): SpeechPacing = when {
+            sec <= 0.68f -> FAST
+            sec >= 1.05f -> SLOW_MOVIE
+            else -> STANDARD
+        }
+    }
+}
+
+/** Named ARGB color preset for subtitle customization. */
+@Immutable
+data class ColorPreset(val name: String, val argb: Long)
+
+val ENGLISH_COLOR_PRESETS = listOf(
+    ColorPreset("纯白", 0xFFF5F7FAL),
+    ColorPreset("象牙白", 0xFFFAF6ECL),
+    ColorPreset("电影暖黄", 0xFFF6DC8BL),
+    ColorPreset("冰雾蓝", 0xFFD6E6F5L),
+    ColorPreset("淡灰绿", 0xFFCFE2D6L)
+)
+
+val CHINESE_COLOR_PRESETS = listOf(
+    ColorPreset("雾浅灰", 0xFFDCE4EEL),
+    ColorPreset("暖米灰", 0xFFE2DDD2L),
+    ColorPreset("柔和白", 0xFFF0F4F8L)
+)
+
+val BACKGROUND_COLOR_PRESETS = listOf(
+    ColorPreset("炭黑", 0xFF0A0D12L),
+    ColorPreset("深雾蓝", 0xFF141E2BL),
+    ColorPreset("暖深灰", 0xFF1F1E1CL),
+    ColorPreset("墨绿灰", 0xFF132220L)
+)
+
+val BORDER_COLOR_PRESETS = listOf(
+    ColorPreset("微光白", 0x55FFFFFFL),
+    ColorPreset("冰雾蓝", 0x70D6E6F5L),
+    ColorPreset("暖金灰", 0x70D8C8A8L),
+    ColorPreset("暗炭灰", 0x7064748BL)
+)
+
+const val DEFAULT_ENGLISH_COLOR_ARGB = 0xFFF5F7FAL
+const val DEFAULT_CHINESE_COLOR_ARGB = 0xFFDCE4EEL
+const val DEFAULT_BACKGROUND_COLOR_ARGB = 0xFF141E2BL
+const val DEFAULT_BORDER_COLOR_ARGB = 0x55FFFFFFL
+
 data class OverlaySubtitle(
     val originalText: String,
     val translatedText: String,
@@ -102,36 +141,36 @@ data class OverlaySubtitle(
 
 const val MAX_OVERLAY_LINES = 8
 
-/** Choices for how many past subtitles Roll-up keeps for scrolling back. */
-val ROLL_UP_HISTORY_CHOICES = listOf(10, 25, 50, 100, 200)
-const val DEFAULT_ROLL_UP_HISTORY = 50
+/** Choices for how many past subtitles Roll-up keeps in RAM. Default 400 ephemeral sentences. */
+val ROLL_UP_HISTORY_CHOICES = listOf(50, 100, 200, 400)
+const val DEFAULT_ROLL_UP_HISTORY = 400
 
-// All fields are vals of stable types; marking it lets Compose skip SubtitleOverlay when unchanged
 @Immutable
 data class OverlaySettings(
     val theme: OverlayTheme = OverlayTheme.CINEMA_DARK,
-    val fontSizeSp: Float = 18f,
-    val opacity: Float = 0.85f,
+    val fontSizeSp: Float = 19f,
+    // Default 0f = completely transparent borderless cinema subtitle look
+    val opacity: Float = 0.0f,
     val textOpacity: Float = 1.0f,
+    val englishColorArgb: Long = DEFAULT_ENGLISH_COLOR_ARGB,
+    val chineseColorArgb: Long = DEFAULT_CHINESE_COLOR_ARGB,
+    val backgroundColorArgb: Long = DEFAULT_BACKGROUND_COLOR_ARGB,
+    val showBorder: Boolean = false,
+    val borderColorArgb: Long = DEFAULT_BORDER_COLOR_ARGB,
     val displayMode: SubtitleDisplayMode = SubtitleDisplayMode.BILINGUAL,
     val showOriginal: Boolean = true,
     val isPaused: Boolean = false,
     val isLocked: Boolean = false,
-    val maxSubtitleLines: Int = 2, // 1 to MAX_OVERLAY_LINES visible lines
-    val maxLines: Int = maxSubtitleLines, // Backwards compatibility alias
-    val lingerTimeSeconds: Float = 0f, // 0f = keep on screen so history & last sentence remain readable
+    val maxSubtitleLines: Int = 2,
+    val maxLines: Int = maxSubtitleLines,
+    val lingerTimeSeconds: Float = 0f,
     val isTextOutlineShadowEnabled: Boolean = true,
-    val textShadowRadius: Float = 3.0f,
+    val textShadowRadius: Float = 4.0f,
     val style: SubtitleStyle = SubtitleStyle.ROLL_UP,
-    // Window width chosen by resizing, in dp; 0 = automatic
     val widthDp: Int = 0,
-    // Accuracy recognition mode: subtitles arrive per phrase and stay up longer
-    val isAccuracyMode: Boolean = false,
-    // Built-in speech denoiser toggle (true = Normal/Strong, false = Off)
-    val isNoiseReductionEnabled: Boolean = true,
-    // Selected free translation engine
-    val translationEngine: com.example.translate.TranslationEngineType = com.example.translate.TranslationEngineType.BING_CN,
-    // Roll-up style: how many past subtitles are kept to scroll back to (upper limit)
+    val isAccuracyMode: Boolean = true,
+    val isNoiseReductionEnabled: Boolean = false,
+    val translationEngine: com.example.translate.TranslationEngineType = com.example.translate.TranslationEngineType.SMART_AUTO,
     val rollUpHistory: Int = DEFAULT_ROLL_UP_HISTORY,
-    val alignment: SubtitleAlignment = SubtitleAlignment.AUTO
+    val alignment: SubtitleAlignment = SubtitleAlignment.CENTER
 )

@@ -137,10 +137,13 @@ class LocalTranslatorEngine(private val context: Context) {
 
     // Decoupled free translation engines (zero API key)
     private val bingCnEngine: TranslationEngine = BingCnTranslationEngine()
+    private val opusMtOfflineEngine = OpusMtOfflineTranslationEngine(context)
     private val googleOnlineEngine: TranslationEngine = GoogleOnlineTranslationEngine()
 
-    private val _translationEngineType = MutableStateFlow(TranslationEngineType.BING_CN)
+    private val _translationEngineType = MutableStateFlow(TranslationEngineType.SMART_AUTO)
     val translationEngineType: StateFlow<TranslationEngineType> = _translationEngineType.asStateFlow()
+
+    fun isBuiltInOfflineTranslatorReady(): Boolean = opusMtOfflineEngine.isModelAvailable()
 
     fun setTranslationEngine(type: TranslationEngineType) {
         if (_translationEngineType.value != type) {
@@ -599,16 +602,30 @@ class LocalTranslatorEngine(private val context: Context) {
         _lastDetectedLanguage.value = srcCode
 
         return when (_translationEngineType.value) {
-            TranslationEngineType.BING_CN -> {
+            TranslationEngineType.SMART_AUTO -> {
                 _isModelMissing.value = false
+                // 1. Prefer domestic Bing CN (2.5s timeout); 2. Seamless offline OPUS-MT fallback; 3. ML Kit if installed
                 val bingResult = bingCnEngine.translate(text, srcCode, tgtCode)
                 if (bingResult != null) {
                     result(bingResult, TranslationStatus.TRANSLATED)
                 } else {
-                    // Silent fallback to local ML Kit offline pack if downloaded; otherwise show English cleanly
-                    val mlFallback = translateWithMlKit(text, srcCode, tgtCode)
-                    result(mlFallback.orEmpty(), TranslationStatus.TRANSLATED)
+                    val opusFallback = opusMtOfflineEngine.translate(text, srcCode, tgtCode)
+                        ?: translateWithMlKit(text, srcCode, tgtCode)
+                    result(opusFallback.orEmpty(), TranslationStatus.TRANSLATED)
                 }
+            }
+
+            TranslationEngineType.OPUS_MT_OFFLINE -> {
+                _isModelMissing.value = false
+                val opusResult = opusMtOfflineEngine.translate(text, srcCode, tgtCode)
+                    ?: translateWithMlKit(text, srcCode, tgtCode)
+                result(opusResult.orEmpty(), TranslationStatus.TRANSLATED)
+            }
+
+            TranslationEngineType.BING_CN_ONLY -> {
+                _isModelMissing.value = false
+                val bingResult = bingCnEngine.translate(text, srcCode, tgtCode)
+                result(bingResult.orEmpty(), TranslationStatus.TRANSLATED)
             }
 
             TranslationEngineType.GOOGLE_ONLINE -> {
@@ -617,16 +634,17 @@ class LocalTranslatorEngine(private val context: Context) {
                 if (googleResult != null) {
                     result(googleResult, TranslationStatus.TRANSLATED)
                 } else {
-                    val mlFallback = translateWithMlKit(text, srcCode, tgtCode)
-                    result(mlFallback.orEmpty(), TranslationStatus.TRANSLATED)
+                    val offlineFallback = opusMtOfflineEngine.translate(text, srcCode, tgtCode)
+                        ?: translateWithMlKit(text, srcCode, tgtCode)
+                    result(offlineFallback.orEmpty(), TranslationStatus.TRANSLATED)
                 }
             }
 
             TranslationEngineType.ML_KIT_OFFLINE -> {
                 if (!hasRequiredPacks(srcCode, tgtCode)) {
                     _isModelMissing.value = true
-                    // Still allow English subtitles to display cleanly without freezing or popping errors
-                    result("", TranslationStatus.TRANSLATED)
+                    val opusFallback = opusMtOfflineEngine.translate(text, srcCode, tgtCode)
+                    result(opusFallback.orEmpty(), TranslationStatus.TRANSLATED)
                 } else {
                     _isModelMissing.value = false
                     val mlResult = translateWithMlKit(text, srcCode, tgtCode)
@@ -741,6 +759,7 @@ class LocalTranslatorEngine(private val context: Context) {
     fun release() {
         try {
             scope.cancel()
+            opusMtOfflineEngine.release()
             languageIdentifier?.close()
             synchronized(cacheLock) {
                 translatorCache.values.forEach { 

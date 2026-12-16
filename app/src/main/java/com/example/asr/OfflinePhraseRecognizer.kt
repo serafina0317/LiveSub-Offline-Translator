@@ -408,11 +408,11 @@ class OfflinePhraseRecognizer private constructor(
         // Shorter than 0.25 s is a click or breath, not a phrase
         private const val MIN_PHRASE_SAMPLES = SAMPLE_RATE / 4
 
-        // Speech detector tuning for subtitles: a pause of 0.5 s ends a phrase (short breaths
-        // inside a sentence don't). Long non-stop speech is cut into pieces by cutLongSpeech.
-        private const val VAD_MIN_SILENCE_SEC = 0.5f
-        private const val VAD_MIN_SPEECH_SEC = 0.25f
-        private const val VAD_MAX_SPEECH_SEC = 8f
+        // Speech detector tuning for English video subtitles:
+        // 0.85s default silence prevents dramatic movie pauses from chopping sentences in half.
+        private const val VAD_MIN_SILENCE_SEC = 0.85f
+        private const val VAD_MIN_SPEECH_SEC = 0.20f
+        private const val VAD_MAX_SPEECH_SEC = 9f
 
         // Speech is sent piece by piece. Quiet = below GAP_LEVEL of the speech's usual loudness.
         // A sentence break or the longest piece (both from PieceTiming) ends a piece, once it is
@@ -432,10 +432,11 @@ class OfflinePhraseRecognizer private constructor(
         private const val FLUSH_WAIT_MS = 15_000L
         private const val RELEASE_WAIT_MS = 60_000L
 
-        // Audio kept before each phrase: 0.25 s (pauses between phrases are at least 0.5 s)
-        private const val LEAD_IN_SAMPLES = SAMPLE_RATE / 4
+        // Pre-roll ring buffer lead-in before each detected speech onset: ~420 ms (350–450 ms)
+        // so soft initial English words like "Can", "Is", "The" are never swallowed.
+        private const val LEAD_IN_SAMPLES = (SAMPLE_RATE * 0.42f).toInt()
         // Enough for the longest phrase plus its lead-in and the pause after it
-        private const val RECENT_SAMPLES = SAMPLE_RATE * 12
+        private const val RECENT_SAMPLES = SAMPLE_RATE * 14
 
         private val CJK = Regex("[\\p{IsHiragana}\\p{IsKatakana}\\p{IsHan}ー]")
         private val SPACE_BETWEEN_CJK = Regex("(?<=[\\p{IsHiragana}\\p{IsKatakana}\\p{IsHan}ー])\\s+(?=[\\p{IsHiragana}\\p{IsKatakana}\\p{IsHan}ー])")
@@ -469,6 +470,7 @@ class OfflinePhraseRecognizer private constructor(
             model: AsrModelConfig,
             files: ModelManager.ResolvedModelFiles,
             languageHint: String?,
+            minSilenceSec: Float = VAD_MIN_SILENCE_SEC,
             guardVadLoad: (() -> Vad) -> Vad = { it() },
             guardModelLoad: (() -> OfflineRecognizer) -> OfflineRecognizer = { it() }
         ): OfflinePhraseRecognizer {
@@ -479,8 +481,8 @@ class OfflinePhraseRecognizer private constructor(
                 config = VadModelConfig(
                     sileroVadModelConfig = SileroVadModelConfig(
                         model = vadFile.absolutePath,
-                        threshold = 0.5f,
-                        minSilenceDuration = VAD_MIN_SILENCE_SEC,
+                        threshold = 0.45f,
+                        minSilenceDuration = minSilenceSec.coerceIn(0.45f, 2.0f),
                         minSpeechDuration = VAD_MIN_SPEECH_SEC,
                         windowSize = VAD_WINDOW,
                         maxSpeechDuration = VAD_MAX_SPEECH_SEC

@@ -111,6 +111,9 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
         translatorEngine.downloadChineseOfflinePacks()
     }
 
+    fun isBuiltInOfflineTranslatorReady(): Boolean =
+        translatorEngine.isBuiltInOfflineTranslatorReady()
+
     // Offloaded storage and readiness state flows (prevent Choreographer frame drops)
     val availableStorageMb: StateFlow<Long> = modelManager.availableStorageMb
     val readyModelIds: StateFlow<Set<String>> = modelManager.readyModelIds
@@ -164,14 +167,10 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
     // after the final of the same utterance.
     private val subtitleOrderGate = SubtitleOrderGate()
 
-    // Persisted transcript history from Room (allow empty translatedText when offline without ML Kit pack)
-    val transcriptHistory: StateFlow<List<TranscriptEntity>> = transcriptDao.getAllTranscripts()
-        .map { list ->
-            list.filter { item ->
-                SpeechValidator.isGenuineSpeech(item.originalText)
-            }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    // Ephemeral in-memory live session history (up to 400 lines, never persisted to disk, cleared on Stop)
+    private val _sessionHistory = MutableStateFlow<List<TranscriptEntity>>(emptyList())
+    val transcriptHistory: StateFlow<List<TranscriptEntity>> = _sessionHistory.asStateFlow()
+    private var nextSessionItemId = 1L
 
     init {
         viewModelScope.launch { settingsRepository.applyTunedDefaultsOnce() }
@@ -197,6 +196,17 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
                 if (result.status.isTranslation) {
                     _packMissingMessage.value = null
                     _liveDraftTranslation.value = if (result.isFinal) "" else result.translatedText
+                    if (result.isFinal) {
+                        val entry = TranscriptEntity(
+                            id = nextSessionItemId++,
+                            originalText = result.originalText,
+                            translatedText = result.translatedText,
+                            sourceLanguage = result.sourceLangCode,
+                            targetLanguage = result.targetLangCode,
+                            timestamp = result.timestamp
+                        )
+                        _sessionHistory.value = (listOf(entry) + _sessionHistory.value).take(400)
+                    }
                 } else {
                     if (result.status == com.example.translate.TranslationStatus.PACK_MISSING) {
                         _packMissingMessage.value = result.translatedText
@@ -252,6 +262,11 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
                     fontSizeSp = settings.fontSizeSp,
                     opacity = settings.overlayOpacity,
                     textOpacity = settings.textOpacity,
+                    englishColorArgb = settings.englishColorArgb,
+                    chineseColorArgb = settings.chineseColorArgb,
+                    backgroundColorArgb = settings.backgroundColorArgb,
+                    showBorder = settings.showBorder,
+                    borderColorArgb = settings.borderColorArgb,
                     displayMode = com.example.overlay.SubtitleDisplayMode.fromCode(settings.displayMode),
                     maxSubtitleLines = settings.maxDisplayLines,
                     maxLines = settings.maxDisplayLines,
@@ -298,10 +313,10 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
         val intent = Intent(context, AudioCaptureService::class.java).apply {
             action = AudioCaptureService.ACTION_STOP_CAPTURE
         }
-        // A plain start: a stop never calls startForeground(), so startForegroundService() would
-        // crash the app if the service was not already in the foreground (e.g. a second tap)
         context.startService(intent)
-        // The overlay opened with Start closes with Stop
+        // Ephemeral history: wipe in-memory session subtitles immediately on stop
+        _sessionHistory.value = emptyList()
+        _liveDraftTranslation.value = ""
         if (appSettings.value.isAutoOverlayEnabled && isFloatingOverlayActive.value) {
             stopFloatingOverlay()
         }

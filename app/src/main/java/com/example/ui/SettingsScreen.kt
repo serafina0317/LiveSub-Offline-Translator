@@ -1,9 +1,17 @@
 package com.example.ui
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -17,51 +25,57 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Restore
-import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material.icons.filled.TextFields
-import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audio.NoiseReduction
-import com.example.data.AppSettings
+import com.example.overlay.SpeechPacing
 import com.example.overlay.SubtitleDisplayMode
 import com.example.translate.TranslationEngineType
+import com.example.ui.theme.LumaBgTop
+import com.example.ui.theme.LumaCardSurface
+import com.example.ui.theme.LumaErrorSoft
+import com.example.ui.theme.LumaHairline
+import com.example.ui.theme.LumaIceMistAccent
+import com.example.ui.theme.LumaStatusGreen
+import com.example.ui.theme.LumaTextPrimary
+import com.example.ui.theme.LumaTextSecondary
 import com.google.mlkit.nl.translate.TranslateLanguage
 import kotlinx.coroutines.launch
-import java.util.Locale
 
 @Composable
 fun SettingsScreen(
@@ -69,45 +83,56 @@ fun SettingsScreen(
     onOpenModels: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    var showDeveloper by rememberSaveable { mutableStateOf(false) }
-    if (showDeveloper) {
-        BackHandler { showDeveloper = false }
-        DeveloperSettings(viewModel = viewModel, onBack = { showDeveloper = false }, modifier = modifier)
-    } else {
-        UserSettings(viewModel = viewModel, onOpenDeveloper = { showDeveloper = true }, onOpenModels = onOpenModels, modifier = modifier)
-    }
-}
-
-@Composable
-private fun UserSettings(
-    viewModel: AudioTranslatorViewModel,
-    onOpenDeveloper: () -> Unit,
-    onOpenModels: (() -> Unit)?,
-    modifier: Modifier
-) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val settings by viewModel.appSettings.collectAsStateWithLifecycle()
     val repo = viewModel.settingsRepository
     val scope = rememberCoroutineScope()
     val downloadedLanguages by viewModel.downloadedLanguages.collectAsStateWithLifecycle()
     val downloadingPacks by viewModel.downloadingPacks.collectAsStateWithLifecycle()
     val engineType by viewModel.translationEngineType.collectAsStateWithLifecycle()
+    val mode by viewModel.recognitionMode.collectAsStateWithLifecycle()
+    val model by viewModel.selectedAsrModel.collectAsStateWithLifecycle()
+    val ready by viewModel.readyModelIds.collectAsStateWithLifecycle()
+
+    // Trigger permission re-check whenever user returns from system settings
+    var permRefreshTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) permRefreshTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val hasOverlayPerm = remember(permRefreshTick) { Settings.canDrawOverlays(context) }
+    val hasNotifPerm = remember(permRefreshTick) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+    val isIgnoringBattery = remember(permRefreshTick) {
+        val pm = context.getSystemService(PowerManager::class.java)
+        pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+    }
 
     val mlKitZhReady = TranslateLanguage.ENGLISH in downloadedLanguages && TranslateLanguage.CHINESE in downloadedLanguages
     val isDownloadingMlKit = TranslateLanguage.ENGLISH in downloadingPacks || TranslateLanguage.CHINESE in downloadingPacks
+    val opusReady = remember(ready) { viewModel.isBuiltInOfflineTranslatorReady() }
+    val currentPacing = SpeechPacing.fromSilence(settings.silenceEndpointDelay)
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = 20.dp, vertical = 6.dp)
             .testTag("settings_screen_container"),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Speech Recognition & Denoiser
-        SettingsGroup(icon = Icons.Default.RecordVoiceOver, title = "听写与降噪") {
-            val mode by viewModel.recognitionMode.collectAsStateWithLifecycle()
-            val model by viewModel.selectedAsrModel.collectAsStateWithLifecycle()
-            val ready by viewModel.readyModelIds.collectAsStateWithLifecycle()
+        // 1. Speech Recognition & Pacing
+        FrostedSettingsCard(title = "听写与语速断句") {
             LatencyPreference(
                 mode = mode,
                 modelName = model.name,
@@ -116,16 +141,27 @@ private fun UserSettings(
                 onOpenModels = onOpenModels
             )
 
-            Spacer(modifier = Modifier.height(6.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            SettingHairline()
 
-            ChoiceSetting(
+            FrostedChoiceGroup(
+                title = "语速断句停顿",
+                subtitle = "防电影戏剧停顿误切句，下次开始字幕生效",
+                options = SpeechPacing.entries.map { it.code to it.label },
+                selected = currentPacing.code,
+                tagPrefix = "chip_speech_pacing_"
+            ) { code ->
+                val chosen = SpeechPacing.entries.first { it.code == code }
+                scope.launch { repo.updateSilenceEndpointDelay(chosen.silenceSec) }
+            }
+
+            SettingHairline()
+
+            FrostedChoiceGroup(
                 title = "内置人声降噪（GTCRN）",
-                subtitle = "识别前实时过滤视频背景音乐与环境杂音，默认开启「标准」档位。" +
-                    if (viewModel.modelManager.isDenoiserAllowed()) "" else "\n当前机型因兼容问题已自动关闭降噪。",
+                subtitle = "观影/游戏内录默认关闭以防吞轻读辅音；嘈杂环境麦克风收音时可开启",
                 options = listOf(
-                    NoiseReduction.OFF.code to "关闭",
-                    NoiseReduction.NORMAL.code to "标准（默认）",
+                    NoiseReduction.OFF.code to "关闭（默认）",
+                    NoiseReduction.NORMAL.code to "标准",
                     NoiseReduction.STRONG.code to "强力"
                 ),
                 selected = NoiseReduction.fromCode(settings.noiseReduction).code,
@@ -134,10 +170,14 @@ private fun UserSettings(
         }
 
         // 2. Free Multi-Engine Translation (Zero API Key)
-        SettingsGroup(icon = Icons.Default.Translate, title = "翻译引擎（全部免费免 Key）") {
-            ChoiceSetting(
-                title = "英译中翻译来源",
-                subtitle = "国内用户推荐默认「国内必应翻译」免翻墙直连；断网时若已下载离线包将自动静默降级至谷歌离线翻译。",
+        FrostedSettingsCard(title = "翻译引擎（100% 免费免 Key）") {
+            FrostedChoiceGroup(
+                title = "英译中策略",
+                subtitle = if (opusReady) {
+                    "已内置开源离线翻译模型（OPUS-MT）；智能自动优先走国内必应，断网或超时自动无缝切换离线引擎。"
+                } else {
+                    "智能自动优先使用国内必应免费翻译，异常时自动静默兜底。"
+                },
                 options = TranslationEngineType.entries.map { it.code to it.label },
                 selected = engineType.code,
                 tagPrefix = "chip_translation_engine_"
@@ -145,128 +185,184 @@ private fun UserSettings(
                 viewModel.setTranslationEngine(TranslationEngineType.fromCode(code))
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                modifier = Modifier.fillMaxWidth()
+            SettingHairline()
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = if (mlKitZhReady) Icons.Default.CheckCircle else Icons.Default.CloudDownload,
-                        contentDescription = null,
-                        tint = if (mlKitZhReady) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
+                Icon(
+                    imageVector = if (mlKitZhReady) Icons.Default.CheckCircle else Icons.Default.CloudDownload,
+                    contentDescription = null,
+                    tint = if (mlKitZhReady) LumaStatusGreen else LumaTextSecondary,
+                    modifier = Modifier.size(17.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("谷歌离线翻译包（ML Kit，可选）", fontSize = 13.sp, color = LumaTextPrimary)
+                    Text(
+                        text = when {
+                            isDownloadingMlKit -> "正在下载英中离线语言包…"
+                            mlKitZhReady -> "已就绪"
+                            else -> "未下载（不影响智能自动与内置离线引擎）"
+                        },
+                        fontSize = 11.sp,
+                        color = LumaTextSecondary
                     )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "谷歌离线翻译中文包（ML Kit）",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = when {
-                                isDownloadingMlKit -> "正在下载英中离线语言包…"
-                                mlKitZhReady -> "已就绪（支持 100% 断网离线翻译与兜底）"
-                                else -> "未下载（不影响默认必应翻译正常使用）"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    if (isDownloadingMlKit) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    } else if (!mlKitZhReady) {
-                        OutlinedButton(
-                            onClick = { viewModel.downloadChineseOfflinePacks() },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.testTag("download_mlkit_zh_pack_button")
-                        ) {
-                            Text("一键下载")
-                        }
-                    }
+                }
+                if (isDownloadingMlKit) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = LumaIceMistAccent)
+                } else if (!mlKitZhReady) {
+                    Text(
+                        text = "下载",
+                        fontSize = 12.sp,
+                        color = LumaIceMistAccent,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .border(0.5.dp, LumaIceMistAccent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                            .clickable { viewModel.downloadChineseOfflinePacks() }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .testTag("download_mlkit_zh_pack_button")
+                    )
                 }
             }
         }
 
-        // 3. Subtitle Appearance
-        SettingsGroup(icon = Icons.Default.Subtitles, title = "字幕外观与悬浮窗") {
-            ChoiceSetting(
+        // 3. Appearance Defaults
+        FrostedSettingsCard(title = "悬浮字幕外观（双击悬浮字幕可实时调色）") {
+            FrostedChoiceGroup(
                 title = "显示模式",
-                subtitle = "双语模式默认英文大字在上方（主角），中文小字浅灰在下方辅助。",
+                subtitle = null,
                 options = SubtitleDisplayMode.entries.map { it.code to it.label },
                 selected = SubtitleDisplayMode.fromCode(settings.displayMode).code,
                 tagPrefix = "chip_display_mode_"
             ) { scope.launch { repo.updateDisplayMode(it) } }
 
-            val enSize = settings.fontSizeSp.coerceIn(12f, 28f)
-            val zhSize = (enSize - 3f).coerceAtLeast(11f)
-            SliderSetting(
-                title = "英文字号大小（中文联动）",
-                value = enSize,
+            SettingHairline()
+
+            val enSize = settings.fontSizeSp.coerceIn(12f, 30f)
+            val zhSize = (enSize - 3.5f).coerceAtLeast(11f)
+            FrostedSlider(
+                title = "英文字号（中文联动）",
                 valueText = "英 ${enSize.toInt()}sp / 中 ${zhSize.toInt()}sp",
-                range = 12f..28f,
-                steps = 15,
+                value = enSize,
+                range = 12f..30f,
+                steps = 17,
                 tag = "slider_font_size"
             ) { scope.launch { repo.updateFontSize(it) } }
 
-            SliderSetting(
+            FrostedSlider(
                 title = "背景透明度",
-                value = settings.overlayOpacity,
-                valueText = "${(settings.overlayOpacity * 100).toInt()}%",
-                range = 0.05f..1f,
+                valueText = if (settings.overlayOpacity <= 0.005f) "0%（纯透明无框）" else "${(settings.overlayOpacity * 100).toInt()}%",
+                value = settings.overlayOpacity.coerceIn(0f, 0.9f),
+                range = 0f..0.9f,
                 tag = "slider_overlay_opacity"
             ) { scope.launch { repo.updateOverlayOpacity(it) } }
 
-            SliderSetting(
+            FrostedSlider(
                 title = "文字透明度",
-                value = settings.textOpacity,
                 valueText = "${(settings.textOpacity * 100).toInt()}%",
-                range = 0.3f..1f,
+                value = settings.textOpacity.coerceIn(0.5f, 1f),
+                range = 0.5f..1f,
                 tag = "slider_text_opacity"
             ) { scope.launch { repo.updateTextOpacity(it) } }
 
-            SwitchSetting(
-                title = "开始识别时自动弹出悬浮窗",
-                subtitle = "点击「开始字幕」后自动显示双语悬浮窗，方便切到视频 App 观看",
+            SettingHairline()
+
+            FrostedSwitchRow(
+                title = "文字阴影描边",
+                subtitle = "无框纯透明模式下保持清晰可读（默认开启）",
+                checked = settings.isTextOutlineShadowEnabled,
+                tag = "toggle_text_shadow"
+            ) { scope.launch { repo.updateTextOutlineShadow(it) } }
+
+            FrostedSwitchRow(
+                title = "显示细边框",
+                subtitle = "开启后显示 0.8dp 精致细框（默认关闭）",
+                checked = settings.showBorder,
+                tag = "toggle_show_border"
+            ) { scope.launch { repo.updateShowBorder(it) } }
+
+            FrostedSwitchRow(
+                title = "开始字幕时自动弹出悬浮窗",
+                subtitle = "横竖屏将分别独立记忆悬浮窗位置与宽度",
                 checked = settings.isAutoOverlayEnabled,
                 tag = "toggle_auto_overlay"
             ) { scope.launch { repo.updateAutoOverlay(it) } }
         }
 
-        ResetButton(text = "恢复默认外观与翻译设置", tag = "reset_settings_button") {
-            scope.launch { repo.resetUserDefaults() }
+        // 4. Anti-Kill & Permission Self-Check Card (Module 6)
+        FrostedSettingsCard(title = "权限与防闪退自检") {
+            PermissionCheckRow(
+                title = "悬浮窗权限",
+                subtitle = "允许字幕无框悬浮在视频画面上方",
+                granted = hasOverlayPerm,
+                onClick = {
+                    try {
+                        context.startActivity(
+                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                        )
+                    } catch (_: Exception) {
+                        try { context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)) } catch (_: Exception) {}
+                    }
+                }
+            )
+            SettingHairline()
+            PermissionCheckRow(
+                title = "通知权限",
+                subtitle = "保障 Android 14+ 系统内录前台服务与锁屏解锁按钮",
+                granted = hasNotifPerm,
+                onClick = {
+                    try {
+                        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        }
+                        context.startActivity(intent)
+                    } catch (_: Exception) {
+                        try {
+                            context.startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                            )
+                        } catch (_: Exception) {}
+                    }
+                }
+            )
+            SettingHairline()
+            PermissionCheckRow(
+                title = "忽略电池优化（防后台被杀）",
+                subtitle = "避免国产系统（ColorOS / 澎湃等）切后台后自动杀掉字幕服务",
+                granted = isIgnoringBattery,
+                onClick = {
+                    try {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                        )
+                    } catch (_: Exception) {
+                        try {
+                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        } catch (_: Exception) {}
+                    }
+                }
+            )
         }
 
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        OutlinedButton(
+            onClick = { scope.launch { repo.resetUserDefaults() } },
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onOpenDeveloper)
-                .testTag("open_developer_settings")
+                .height(46.dp)
+                .testTag("reset_settings_button")
         ) {
-            Row(
-                modifier = Modifier.padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Default.Build, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("高级音频与断句调优", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "断句停顿时长、软切分阈值与文字描边参数（默认值已针对英语视频调优）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
-            }
+            Icon(Icons.Default.Restore, contentDescription = null, tint = LumaTextSecondary, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("恢复 LumaSub 默认设置", color = LumaTextSecondary, fontSize = 13.sp)
         }
 
         Spacer(modifier = Modifier.height(24.dp))
@@ -274,226 +370,118 @@ private fun UserSettings(
 }
 
 @Composable
-private fun DeveloperSettings(
-    viewModel: AudioTranslatorViewModel,
-    onBack: () -> Unit,
-    modifier: Modifier
-) {
-    val settings by viewModel.appSettings.collectAsStateWithLifecycle()
-    val repo = viewModel.settingsRepository
-    val scope = rememberCoroutineScope()
-    val defaults = AppSettings()
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .testTag("developer_settings_container"),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack, modifier = Modifier.testTag("developer_settings_back")) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-            }
-            Column {
-                Text("高级调优设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text(
-                    "修改将在下次点击「开始字幕」时生效",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        SettingsGroup(icon = Icons.Default.GraphicEq, title = "音频预处理") {
-            SwitchSetting(
-                title = "轻声人声增益",
-                subtitle = "自动提升视频中较小的人声音量（最高 +18 dB），默认开启",
-                checked = settings.isQuietVoiceBoostEnabled,
-                tag = "toggle_quiet_boost"
-            ) { scope.launch { repo.updateQuietVoiceBoost(it) } }
-
-            SwitchSetting(
-                title = "过滤低频轰鸣（80Hz）",
-                subtitle = "滤除低频底噪与电流声，不影响正常英语人声，默认开启",
-                checked = settings.isVoiceIsolationEnabled,
-                tag = "toggle_voice_isolation"
-            ) { scope.launch { repo.updateVoiceIsolation(it) } }
-
-            SliderSetting(
-                title = "静音门限",
-                subtitle = "句间静音抑制阈值，过高可能切掉轻声词尾，默认关闭",
-                value = settings.noiseGateThreshold,
-                valueText = if (settings.noiseGateThreshold <= 0.0005f) "关闭" else "${(settings.noiseGateThreshold * 1000).toInt()}",
-                range = 0f..0.05f,
-                tag = "slider_noise_gate"
-            ) { scope.launch { repo.updateNoiseGateThreshold(if (it < 0.001f) 0f else it) } }
-        }
-
-        SettingsGroup(icon = Icons.Default.RecordVoiceOver, title = "流式断句与防卡死") {
-            SliderSetting(
-                title = "停顿断句时长",
-                subtitle = "说话人停顿超过该时长即定稿推入上区，默认 ${format1(defaults.silenceEndpointDelay)} 秒",
-                value = settings.silenceEndpointDelay,
-                valueText = "${format1(settings.silenceEndpointDelay)} 秒",
-                range = 0.3f..2.5f,
-                steps = 21,
-                tag = "slider_endpoint_delay"
-            ) { scope.launch { repo.updateSilenceEndpointDelay(it) } }
-
-            SliderSetting(
-                title = "单句最长时长（防憋字）",
-                subtitle = "连续不换气说话超过该时长自动软切分，默认 ${format1(defaults.maxUtteranceWindow)} 秒",
-                value = settings.maxUtteranceWindow,
-                valueText = "${format1(settings.maxUtteranceWindow)} 秒",
-                range = 5f..25f,
-                steps = 19,
-                tag = "slider_max_utterance"
-            ) { scope.launch { repo.updateMaxUtteranceWindow(it) } }
-
-            SwitchSetting(
-                title = "整句语义拼接",
-                subtitle = "短停顿拆开的半句尽量合并为完整句子再定稿翻译，默认开启",
-                checked = settings.isSentenceJoiningEnabled,
-                tag = "toggle_sentence_joining"
-            ) { scope.launch { repo.updateSentenceJoining(it) } }
-
-            SwitchSetting(
-                title = "过滤音乐与乱码文本",
-                subtitle = "自动拦截纯音乐、掌声或误识别产生的异常字符，默认开启",
-                checked = settings.isNoiseTextFilterEnabled,
-                tag = "toggle_noise_text_filter"
-            ) { scope.launch { repo.updateNoiseTextFilter(it) } }
-
-            SwitchSetting(
-                title = "流式防卡死看门狗",
-                subtitle = "持续有声音但 8 秒无识别输出时自动重置识别流，默认开启",
-                checked = settings.isAntiFreezeWatchdogEnabled,
-                tag = "toggle_anti_freeze"
-            ) { scope.launch { repo.updateAntiFreezeWatchdog(it) } }
-        }
-
-        SettingsGroup(icon = Icons.Default.TextFields, title = "文字描边阴影") {
-            SwitchSetting(
-                title = "字幕文字阴影",
-                subtitle = "在亮色视频画面上提升字幕可读性，默认开启",
-                checked = settings.isTextOutlineShadowEnabled,
-                tag = "toggle_text_shadow"
-            ) { scope.launch { repo.updateTextOutlineShadow(it) } }
-
-            SliderSetting(
-                title = "阴影柔和度",
-                value = settings.textShadowRadius,
-                valueText = format1(settings.textShadowRadius),
-                range = 0f..10f,
-                steps = 9,
-                tag = "slider_shadow_radius"
-            ) { scope.launch { repo.updateTextShadowRadius(it) } }
-        }
-
-        ResetButton(text = "恢复高级默认参数", tag = "reset_developer_settings_button") {
-            scope.launch { repo.resetDeveloperDefaults() }
-        }
-
-        Spacer(modifier = Modifier.height(24.dp))
-    }
-}
-
-private fun format1(value: Float) = String.format(Locale.US, "%.1f", value)
-
-@Composable
-private fun SettingsGroup(
-    icon: ImageVector,
+private fun FrostedSettingsCard(
     title: String,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(LumaCardSurface)
+            .border(0.5.dp, LumaHairline, shape)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            content()
-        }
+        Text(
+            text = title,
+            fontSize = 12.sp,
+            letterSpacing = 1.sp,
+            fontWeight = FontWeight.Medium,
+            color = LumaIceMistAccent
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        content()
     }
 }
 
 @Composable
-private fun SettingTitle(title: String, valueText: String?, subtitle: String?) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-        if (valueText != null) {
-            Text(valueText, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        }
-    }
-    if (subtitle != null) {
-        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
+private fun SettingHairline() {
+    HorizontalDivider(
+        thickness = 0.5.dp,
+        color = LumaHairline,
+        modifier = Modifier.padding(vertical = 8.dp)
+    )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SliderSetting(
+private fun <T> FrostedChoiceGroup(
     title: String,
-    value: Float,
+    subtitle: String?,
+    options: List<Pair<T, String>>,
+    selected: T,
+    tagPrefix: String,
+    onSelect: (T) -> Unit
+) {
+    Column {
+        Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = LumaTextPrimary)
+        if (subtitle != null) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(subtitle, fontSize = 11.sp, lineHeight = 16.sp, color = LumaTextSecondary)
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            options.forEach { (value, label) ->
+                val isSelected = value == selected
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (isSelected) LumaIceMistAccent else Color(0xFF1A2635))
+                        .border(0.5.dp, if (isSelected) LumaIceMistAccent else LumaHairline, RoundedCornerShape(14.dp))
+                        .clickable { onSelect(value) }
+                        .padding(horizontal = 11.dp, vertical = 6.dp)
+                        .testTag("$tagPrefix$value")
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 12.sp,
+                        fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                        color = if (isSelected) LumaBgTop else LumaTextPrimary
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FrostedSlider(
+    title: String,
     valueText: String,
+    value: Float,
     range: ClosedFloatingPointRange<Float>,
     tag: String,
-    subtitle: String? = null,
     steps: Int = 0,
     onChange: (Float) -> Unit
 ) {
-    Column(modifier = Modifier.padding(vertical = 6.dp)) {
-        SettingTitle(title, valueText, subtitle)
+    Column(modifier = Modifier.padding(vertical = 4.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(title, fontSize = 13.sp, color = LumaTextPrimary)
+            Text(valueText, fontSize = 12.sp, color = LumaIceMistAccent, fontWeight = FontWeight.Medium)
+        }
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onChange,
             valueRange = range,
             steps = steps,
+            colors = SliderDefaults.colors(
+                thumbColor = LumaIceMistAccent,
+                activeTrackColor = LumaIceMistAccent,
+                inactiveTrackColor = LumaHairline
+            ),
             modifier = Modifier
                 .fillMaxWidth()
+                .height(32.dp)
                 .testTag(tag)
         )
     }
 }
 
 @Composable
-@OptIn(ExperimentalLayoutApi::class)
-private fun <T> ChoiceSetting(
+private fun FrostedSwitchRow(
     title: String,
-    options: List<Pair<T, String>>,
-    selected: T,
-    tagPrefix: String,
-    subtitle: String? = null,
-    onSelect: (T) -> Unit
-) {
-    Column(modifier = Modifier.padding(vertical = 6.dp)) {
-        SettingTitle(title, null, subtitle)
-        Spacer(modifier = Modifier.height(6.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            options.forEach { (value, label) ->
-                FilterChip(
-                    selected = value == selected,
-                    onClick = { onSelect(value) },
-                    label = { Text(label, maxLines = 1) },
-                    modifier = Modifier.testTag("$tagPrefix$value")
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SwitchSetting(
-    title: String,
-    subtitle: String?,
+    subtitle: String,
     checked: Boolean,
     tag: String,
     onChange: (Boolean) -> Unit
@@ -501,30 +489,61 @@ private fun SwitchSetting(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp),
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            SettingTitle(title, null, subtitle)
+            Text(title, fontSize = 13.sp, color = LumaTextPrimary)
+            Text(subtitle, fontSize = 11.sp, color = LumaTextSecondary)
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onChange, modifier = Modifier.testTag(tag))
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = LumaBgTop,
+                checkedTrackColor = LumaIceMistAccent,
+                uncheckedThumbColor = LumaTextSecondary,
+                uncheckedTrackColor = Color(0xFF1F2D3E),
+                uncheckedBorderColor = LumaHairline
+            ),
+            modifier = Modifier.testTag(tag)
+        )
     }
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 }
 
 @Composable
-private fun ResetButton(text: String, tag: String, onClick: () -> Unit) {
-    OutlinedButton(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
+private fun PermissionCheckRow(
+    title: String,
+    subtitle: String,
+    granted: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(48.dp)
-            .testTag(tag)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = !granted, onClick = onClick)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Icons.Default.Restore, contentDescription = null)
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(if (granted) LumaStatusGreen else LumaErrorSoft)
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, fontSize = 13.sp, color = LumaTextPrimary)
+            Text(subtitle, fontSize = 11.sp, color = LumaTextSecondary)
+        }
         Spacer(modifier = Modifier.width(8.dp))
-        Text(text)
+        Text(
+            text = if (granted) "已开启" else "去开启",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (granted) LumaStatusGreen else LumaIceMistAccent
+        )
     }
 }

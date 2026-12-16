@@ -1,4 +1,4 @@
-name: Build Debug APK
+name: Build LumaSub v3 APK
 
 on:
   push:
@@ -21,15 +21,20 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Download and bundle offline English ASR, VAD, and GTCRN models into APK assets
+      - name: Download and bundle offline English ASR, VAD, GTCRN, and OPUS-MT En-Zh models
         run: |
           set -euo pipefail
           ASSETS_ROOT="app/src/main/assets/bundled_models"
           WORK_DIR="$(mktemp -d)"
-          mkdir -p "$ASSETS_ROOT/kroko_en" "$ASSETS_ROOT/moonshine_en" "$ASSETS_ROOT/_vad" "$ASSETS_ROOT/_denoiser"
+          mkdir -p \
+            "$ASSETS_ROOT/kroko_en" \
+            "$ASSETS_ROOT/moonshine_en" \
+            "$ASSETS_ROOT/_vad" \
+            "$ASSETS_ROOT/_denoiser" \
+            "$ASSETS_ROOT/_mt_en_zh"
 
           echo "=== 1. Downloading English Streaming Zipformer (kroko_en) ==="
-          curl -fL --retry 3 -o "$WORK_DIR/kroko_en.tar.bz2" \
+          curl -fSL --retry 3 -o "$WORK_DIR/kroko_en.tar.bz2" \
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06.tar.bz2"
           mkdir -p "$WORK_DIR/kroko_en"
           tar -xjf "$WORK_DIR/kroko_en.tar.bz2" -C "$WORK_DIR/kroko_en"
@@ -40,7 +45,7 @@ jobs:
           done
 
           echo "=== 2. Downloading English High-Accuracy Phrase Model (moonshine_en) ==="
-          curl -fL --retry 3 -o "$WORK_DIR/moonshine_en.tar.bz2" \
+          curl -fSL --retry 3 -o "$WORK_DIR/moonshine_en.tar.bz2" \
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-base-en-quantized-2026-02-27.tar.bz2"
           mkdir -p "$WORK_DIR/moonshine_en"
           tar -xjf "$WORK_DIR/moonshine_en.tar.bz2" -C "$WORK_DIR/moonshine_en"
@@ -51,17 +56,32 @@ jobs:
           done
 
           echo "=== 3. Downloading Silero VAD (_vad/silero_vad.onnx) ==="
-          curl -fL --retry 3 -o "$ASSETS_ROOT/_vad/silero_vad.onnx" \
+          curl -fSL --retry 3 -o "$ASSETS_ROOT/_vad/silero_vad.onnx" \
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
           test -s "$ASSETS_ROOT/_vad/silero_vad.onnx"
 
           echo "=== 4. Downloading GTCRN Speech Denoiser (_denoiser/gtcrn_simple.onnx) ==="
-          curl -fL --retry 3 -o "$ASSETS_ROOT/_denoiser/gtcrn_simple.onnx" \
+          curl -fSL --retry 3 -o "$ASSETS_ROOT/_denoiser/gtcrn_simple.onnx" \
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx"
           test -s "$ASSETS_ROOT/_denoiser/gtcrn_simple.onnx"
 
+          echo "=== 5. Downloading Open-Source Quantized OPUS-MT En->Zh (MarianMT ONNX) ==="
+          HF_BASE="https://huggingface.co/Xenova/opus-mt-en-zh/resolve/main"
+          curl -fSL --retry 3 -o "$ASSETS_ROOT/_mt_en_zh/encoder_model_quantized.onnx" \
+            "$HF_BASE/onnx/encoder_model_quantized.onnx"
+          curl -fSL --retry 3 -o "$ASSETS_ROOT/_mt_en_zh/decoder_model_quantized.onnx" \
+            "$HF_BASE/onnx/decoder_model_quantized.onnx"
+          curl -fSL --retry 3 -o "$ASSETS_ROOT/_mt_en_zh/vocab.json" \
+            "$HF_BASE/vocab.json"
+          curl -fSL --retry 3 -o "$ASSETS_ROOT/_mt_en_zh/config.json" \
+            "$HF_BASE/config.json"
+
+          for f in encoder_model_quantized.onnx decoder_model_quantized.onnx vocab.json config.json; do
+            test -s "$ASSETS_ROOT/_mt_en_zh/$f"
+          done
+
           rm -rf "$WORK_DIR"
-          echo "=== Bundled model assets ready ==="
+          echo "=== All bundled model assets ready ==="
           du -sh "$ASSETS_ROOT"/*
 
       - name: Make gradlew executable
@@ -70,9 +90,17 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew assembleDebug --no-daemon
 
-      - name: Upload Debug APK artifact
+      - name: Rename output APK to LumaSub-v3.apk
+        run: |
+          set -euo pipefail
+          APK_SRC="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)"
+          test -n "$APK_SRC" && test -s "$APK_SRC"
+          cp "$APK_SRC" app/build/outputs/apk/debug/LumaSub-v3.apk
+          ls -lh app/build/outputs/apk/debug/LumaSub-v3.apk
+
+      - name: Upload LumaSub-v3.apk artifact
         uses: actions/upload-artifact@v4
         with:
-          name: livesub-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: LumaSub-v3
+          path: app/build/outputs/apk/debug/LumaSub-v3.apk
           if-no-files-found: error

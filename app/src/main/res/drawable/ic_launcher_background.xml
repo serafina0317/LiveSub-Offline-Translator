@@ -13,17 +13,9 @@
                 android:endX="108"
                 android:endY="108"
                 android:type="linear">
-                <item android:offset="0.0" android:color="#0F172A" />
-                <item android:offset="0.5" android:color="#1E1B4B" />
-                <item android:offset="1.0" android:color="#312E81" />
+                <item android:offset="0.0" android:color="#0E151F" />
+                <item android:offset="1.0" android:color="#1B2736" />
             </gradient>
         </aapt:attr>
     </path>
-    <!-- Subtle glow ring -->
-    <path
-        android:pathData="M54,54m-42,0a42,42 0 1,1 84,0a42,42 0 1,1 -84,0"
-        android:strokeColor="#2563EB"
-        android:strokeAlpha="0.25"
-        android:strokeWidth="1.5"
-        android:fillColor="#00000000" />
 </vector>

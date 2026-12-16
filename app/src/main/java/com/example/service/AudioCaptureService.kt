@@ -244,32 +244,8 @@ class AudioCaptureService : Service() {
                 }
             }
 
-            // Only committed final translations of confirmed speech are saved, never drafts
-            pipelineScope.launch(Dispatchers.IO) {
-                translatorEngine.translationFlow.collect { result ->
-                    if (result.isFinal &&
-                        result.status.isTranslation &&
-                        SpeechValidator.isGenuineSpeech(result.originalText) &&
-                        speechEngine.isConfirmedAsrEvent(result.originalText)
-                    ) {
-                        try {
-                            transcriptDao.insert(
-                                TranscriptEntity(
-                                    originalText = result.originalText,
-                                    translatedText = result.translatedText,
-                                    sourceLanguage = result.sourceLangCode,
-                                    targetLanguage = result.targetLangCode,
-                                    timestamp = result.timestamp
-                                )
-                            )
-                        } catch (e: Exception) {
-                            Log.w(PIPELINE_TAG, "Failed inserting transcript in background: ${e.message}")
-                        }
-                    } else if (result.isFinal) {
-                        Log.d(PIPELINE_TAG, "Suppressed non-speech transcript from Room persistence: ${result.originalText}")
-                    }
-                }
-            }
+            // Ephemeral in-memory subtitles only (LumaSub V3): finalized subtitles are NOT written
+            // to disk / Room DB, and clear automatically when capture stops or overlay closes.
         }
     }
 

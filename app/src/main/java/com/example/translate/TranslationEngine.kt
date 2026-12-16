@@ -18,13 +18,15 @@ import java.util.concurrent.atomic.AtomicInteger
  * 100% free, zero-API-key translation engines selectable by the user.
  */
 enum class TranslationEngineType(val code: Int, val label: String, val shortLabel: String) {
-    BING_CN(0, "国内必应翻译（免翻墙）", "必应"),
-    ML_KIT_OFFLINE(1, "谷歌离线翻译（ML Kit）", "离线"),
-    GOOGLE_ONLINE(2, "谷歌在线翻译（免费）", "谷歌在线");
+    SMART_AUTO(0, "智能自动（必应优先 + 离线兜底）", "智能"),
+    OPUS_MT_OFFLINE(1, "内置开源离线（OPUS-MT）", "离线"),
+    BING_CN_ONLY(2, "仅国内必应（免翻墙）", "必应"),
+    ML_KIT_OFFLINE(3, "谷歌离线（ML Kit）", "ML Kit"),
+    GOOGLE_ONLINE(4, "谷歌在线（免费）", "谷歌在线");
 
     companion object {
         fun fromCode(code: Int): TranslationEngineType =
-            entries.firstOrNull { it.code == code } ?: BING_CN
+            entries.firstOrNull { it.code == code } ?: SMART_AUTO
     }
 }
 
@@ -43,7 +45,7 @@ interface TranslationEngine {
  */
 class BingCnTranslationEngine : TranslationEngine {
 
-    override val type: TranslationEngineType = TranslationEngineType.BING_CN
+    override val type: TranslationEngineType = TranslationEngineType.BING_CN_ONLY
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -198,7 +200,7 @@ class BingCnTranslationEngine : TranslationEngine {
 
     companion object {
         private const val TAG = "BingCnTranslator"
-        private const val TIMEOUT_MS = 3_000L
+        private const val TIMEOUT_MS = 2_500L
         private const val SESSION_TTL_MS = 10 * 60 * 1000L
         private const val BING_PAGE_URL = "https://cn.bing.com/translator"
         private const val BING_TRANSLATE_URL = "https://cn.bing.com/ttranslatev3"
