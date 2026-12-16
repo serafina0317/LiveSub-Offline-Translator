@@ -51,6 +51,7 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
 
     // ASR model state
     val asrDownloadState: StateFlow<ModelDownloadState> = modelManager.downloadState
+    val bundledInitState: StateFlow<com.example.asr.BundledModelState> = modelManager.bundledInitState
     val selectedAsrModel: StateFlow<AsrModelConfig> = modelManager.selectedModel
     val activeAsrDownloadId: StateFlow<String?> = modelManager.activeDownloadId
     val availableAsrModels: List<AsrModelConfig> = modelManager.availableModels
@@ -92,11 +93,23 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
     // Translation engine state
     val sourceLanguage: StateFlow<SupportedLanguage> = translatorEngine.sourceLanguage
     val targetLanguage: StateFlow<SupportedLanguage> = translatorEngine.targetLanguage
+    val translationEngineType: StateFlow<com.example.translate.TranslationEngineType> = translatorEngine.translationEngineType
     val availableLanguages: List<SupportedLanguage> = translatorEngine.availableLanguages
     val targetAvailableLanguages: List<SupportedLanguage> = translatorEngine.targetAvailableLanguages
     val downloadedLanguages: StateFlow<Set<String>> = translatorEngine.downloadedLanguages
     val downloadingPacks: StateFlow<Map<String, Int>> = translatorEngine.downloadingPacks
     val lastDetectedLanguage: StateFlow<String?> = translatorEngine.lastDetectedLanguage
+
+    fun setTranslationEngine(type: com.example.translate.TranslationEngineType) {
+        translatorEngine.setTranslationEngine(type)
+        viewModelScope.launch {
+            settingsRepository.updateTranslationEngine(type.code)
+        }
+    }
+
+    fun downloadChineseOfflinePacks() {
+        translatorEngine.downloadChineseOfflinePacks()
+    }
 
     // Offloaded storage and readiness state flows (prevent Choreographer frame drops)
     val availableStorageMb: StateFlow<Long> = modelManager.availableStorageMb
@@ -151,18 +164,26 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
     // after the final of the same utterance.
     private val subtitleOrderGate = SubtitleOrderGate()
 
-    // Persisted transcript history from Room (strictly validated to prevent non-speech status items)
+    // Persisted transcript history from Room (allow empty translatedText when offline without ML Kit pack)
     val transcriptHistory: StateFlow<List<TranscriptEntity>> = transcriptDao.getAllTranscripts()
         .map { list ->
             list.filter { item ->
-                SpeechValidator.isGenuineSpeech(item.originalText) &&
-                SpeechValidator.isGenuineSpeech(item.translatedText)
+                SpeechValidator.isGenuineSpeech(item.originalText)
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
         viewModelScope.launch { settingsRepository.applyTunedDefaultsOnce() }
+
+        // Automatically initialize the speech engine once bundled offline models finish extracting
+        viewModelScope.launch {
+            modelManager.bundledInitState.collect { state ->
+                if (state is com.example.asr.BundledModelState.Ready) {
+                    initializeSpeechRecognizer()
+                }
+            }
+        }
 
         // Recognized speech is shown from speechEngine.partialTextFlow and translated by the
         // capture service's process-wide pipeline (AudioCaptureService.ensurePipeline).
@@ -222,6 +243,9 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
                 speechEngine.filterNoiseText = settings.isNoiseTextFilterEnabled
                 speechEngine.isAntiFreezeWatchdogEnabled = settings.isAntiFreezeWatchdogEnabled
                 translatorEngine.confidenceThreshold = settings.languageIdConfidence
+                translatorEngine.setTranslationEngine(
+                    com.example.translate.TranslationEngineType.fromCode(settings.translationEngine)
+                )
 
                 val currentFloating = FloatingSubtitleService.currentSettings.value
                 val updatedFloating = currentFloating.copy(
@@ -238,6 +262,7 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
                     style = com.example.overlay.SubtitleStyle.fromCode(settings.subtitleStyle),
                     widthDp = settings.overlayWidthDp,
                     isNoiseReductionEnabled = settings.noiseReduction != com.example.audio.NoiseReduction.OFF.code,
+                    translationEngine = com.example.translate.TranslationEngineType.fromCode(settings.translationEngine),
                     rollUpHistory = settings.rollUpHistory,
                     alignment = com.example.overlay.SubtitleAlignment.fromCode(settings.subtitleAlignment)
                 )

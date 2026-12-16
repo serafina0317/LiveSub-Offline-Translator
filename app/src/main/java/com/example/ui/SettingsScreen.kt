@@ -23,11 +23,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -53,18 +57,15 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.audio.NoiseReduction
 import com.example.data.AppSettings
+import com.example.overlay.SubtitleDisplayMode
+import com.example.translate.TranslationEngineType
+import com.google.mlkit.nl.translate.TranslateLanguage
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-/**
- * Settings tab. The main page only has what a user needs to read subtitles comfortably.
- * Everything that changes how audio is recognized lives under Developer settings, with its own
- * reset, so a normal user cannot accidentally break transcription.
- */
 @Composable
 fun SettingsScreen(
     viewModel: AudioTranslatorViewModel,
-    // Opens the Models tab (the "Get it" button when the chosen latency's model is missing)
     onOpenModels: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -87,6 +88,12 @@ private fun UserSettings(
     val settings by viewModel.appSettings.collectAsStateWithLifecycle()
     val repo = viewModel.settingsRepository
     val scope = rememberCoroutineScope()
+    val downloadedLanguages by viewModel.downloadedLanguages.collectAsStateWithLifecycle()
+    val downloadingPacks by viewModel.downloadingPacks.collectAsStateWithLifecycle()
+    val engineType by viewModel.translationEngineType.collectAsStateWithLifecycle()
+
+    val mlKitZhReady = TranslateLanguage.ENGLISH in downloadedLanguages && TranslateLanguage.CHINESE in downloadedLanguages
+    val isDownloadingMlKit = TranslateLanguage.ENGLISH in downloadingPacks || TranslateLanguage.CHINESE in downloadingPacks
 
     Column(
         modifier = modifier
@@ -96,7 +103,8 @@ private fun UserSettings(
             .testTag("settings_screen_container"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        SettingsGroup(icon = Icons.Default.Subtitles, title = "Recognition") {
+        // 1. Speech Recognition & Denoiser
+        SettingsGroup(icon = Icons.Default.RecordVoiceOver, title = "听写与降噪") {
             val mode by viewModel.recognitionMode.collectAsStateWithLifecycle()
             val model by viewModel.selectedAsrModel.collectAsStateWithLifecycle()
             val ready by viewModel.readyModelIds.collectAsStateWithLifecycle()
@@ -108,82 +116,106 @@ private fun UserSettings(
                 onOpenModels = onOpenModels
             )
 
+            Spacer(modifier = Modifier.height(6.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
             ChoiceSetting(
-                title = "Background noise removal",
-                subtitle = "Cleans crowd, street and other background sound out of the audio before speech is recognized. " +
-                    "Strong removes the most, but can blur soft words. Default: Normal" +
-                    if (viewModel.modelManager.isDenoiserAllowed()) "" else
-                        "\nOff on this phone until the next app update: loading it crashed LiveSub.",
-                options = NoiseReduction.entries.map { it.code to it.label },
+                title = "内置人声降噪（GTCRN）",
+                subtitle = "识别前实时过滤视频背景音乐与环境杂音，默认开启「标准」档位。" +
+                    if (viewModel.modelManager.isDenoiserAllowed()) "" else "\n当前机型因兼容问题已自动关闭降噪。",
+                options = listOf(
+                    NoiseReduction.OFF.code to "关闭",
+                    NoiseReduction.NORMAL.code to "标准（默认）",
+                    NoiseReduction.STRONG.code to "强力"
+                ),
                 selected = NoiseReduction.fromCode(settings.noiseReduction).code,
                 tagPrefix = "chip_noise_reduction_"
             ) { scope.launch { repo.updateNoiseReduction(it) } }
         }
 
-        SettingsGroup(icon = Icons.Default.Subtitles, title = "Subtitles") {
+        // 2. Free Multi-Engine Translation (Zero API Key)
+        SettingsGroup(icon = Icons.Default.Translate, title = "翻译引擎（全部免费免 Key）") {
+            ChoiceSetting(
+                title = "英译中翻译来源",
+                subtitle = "国内用户推荐默认「国内必应翻译」免翻墙直连；断网时若已下载离线包将自动静默降级至谷歌离线翻译。",
+                options = TranslationEngineType.entries.map { it.code to it.label },
+                selected = engineType.code,
+                tagPrefix = "chip_translation_engine_"
+            ) { code ->
+                viewModel.setTranslationEngine(TranslationEngineType.fromCode(code))
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (mlKitZhReady) Icons.Default.CheckCircle else Icons.Default.CloudDownload,
+                        contentDescription = null,
+                        tint = if (mlKitZhReady) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "谷歌离线翻译中文包（ML Kit）",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = when {
+                                isDownloadingMlKit -> "正在下载英中离线语言包…"
+                                mlKitZhReady -> "已就绪（支持 100% 断网离线翻译与兜底）"
+                                else -> "未下载（不影响默认必应翻译正常使用）"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (isDownloadingMlKit) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    } else if (!mlKitZhReady) {
+                        OutlinedButton(
+                            onClick = { viewModel.downloadChineseOfflinePacks() },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("download_mlkit_zh_pack_button")
+                        ) {
+                            Text("一键下载")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Subtitle Appearance
+        SettingsGroup(icon = Icons.Default.Subtitles, title = "字幕外观与悬浮窗") {
+            ChoiceSetting(
+                title = "显示模式",
+                subtitle = "双语模式默认英文大字在上方（主角），中文小字浅灰在下方辅助。",
+                options = SubtitleDisplayMode.entries.map { it.code to it.label },
+                selected = SubtitleDisplayMode.fromCode(settings.displayMode).code,
+                tagPrefix = "chip_display_mode_"
+            ) { scope.launch { repo.updateDisplayMode(it) } }
+
+            val enSize = settings.fontSizeSp.coerceIn(12f, 28f)
+            val zhSize = (enSize - 3f).coerceAtLeast(11f)
             SliderSetting(
-                title = "Text size",
-                value = settings.fontSizeSp,
-                valueText = "${settings.fontSizeSp.toInt()}",
-                range = 12f..26f,
-                steps = 13,
+                title = "英文字号大小（中文联动）",
+                value = enSize,
+                valueText = "英 ${enSize.toInt()}sp / 中 ${zhSize.toInt()}sp",
+                range = 12f..28f,
+                steps = 15,
                 tag = "slider_font_size"
             ) { scope.launch { repo.updateFontSize(it) } }
 
             SliderSetting(
-                title = "Lines shown",
-                value = settings.maxDisplayLines.toFloat(),
-                valueText = "${settings.maxDisplayLines}",
-                range = 1f..com.example.overlay.MAX_OVERLAY_LINES.toFloat(),
-                steps = com.example.overlay.MAX_OVERLAY_LINES - 2,
-                tag = "slider_max_lines",
-                subtitle = "You can also drag the corner of the floating subtitles: sideways for width, up or down for lines."
-            ) { value ->
-                val lines = kotlin.math.round(value).toInt()
-                if (lines != settings.maxDisplayLines) scope.launch { repo.updateMaxDisplayLines(lines) }
-            }
-
-            ChoiceSetting(
-                title = "Scroll-back limit",
-                subtitle = "Roll-up style: how many past subtitles you can scroll back to.",
-                options = com.example.overlay.ROLL_UP_HISTORY_CHOICES.map { it to "$it" },
-                selected = settings.rollUpHistory,
-                tagPrefix = "chip_roll_up_history_"
-            ) { scope.launch { repo.updateRollUpHistory(it) } }
-
-            ChoiceSetting(
-                title = "Subtitle style",
-                subtitle = "Roll-up: lines stack and roll up, scroll back to reread. Movie: whole cards that hold. Live: one line rewritten as words arrive.",
-                options = listOf(1 to "Roll-up", 0 to "Movie", 2 to "Live"),
-                selected = settings.subtitleStyle,
-                tagPrefix = "chip_subtitle_style_"
-            ) { scope.launch { repo.updateSubtitleStyle(it) } }
-
-            ChoiceSetting(
-                title = "Text position",
-                subtitle = "Auto puts right-to-left languages such as Arabic on the right and the rest on the left.",
-                options = com.example.overlay.SubtitleAlignment.entries.map { it.code to it.label },
-                selected = settings.subtitleAlignment,
-                tagPrefix = "chip_subtitle_alignment_"
-            ) { scope.launch { repo.updateSubtitleAlignment(it) } }
-
-            ChoiceSetting(
-                title = "Keep subtitles on screen",
-                options = listOf(2f to "2 s", 4f to "4 s", 7f to "7 s", 0f to "Until next"),
-                selected = LINGER_CHOICES.minByOrNull { kotlin.math.abs(it - settings.subtitleLingerTimeSeconds) } ?: 4f,
-                tagPrefix = "chip_linger_"
-            ) { scope.launch { repo.updateSubtitleLingerTime(it) } }
-
-            ChoiceSetting(
-                title = "Display mode",
-                subtitle = "Bilingual shows English primary on top and Chinese translation below.",
-                options = com.example.overlay.SubtitleDisplayMode.entries.map { it.code to it.label },
-                selected = com.example.overlay.SubtitleDisplayMode.fromCode(settings.displayMode).code,
-                tagPrefix = "chip_display_mode_"
-            ) { scope.launch { repo.updateDisplayMode(it) } }
-
-            SliderSetting(
-                title = "Background",
+                title = "背景透明度",
                 value = settings.overlayOpacity,
                 valueText = "${(settings.overlayOpacity * 100).toInt()}%",
                 range = 0.05f..1f,
@@ -191,7 +223,7 @@ private fun UserSettings(
             ) { scope.launch { repo.updateOverlayOpacity(it) } }
 
             SliderSetting(
-                title = "Text opacity",
+                title = "文字透明度",
                 value = settings.textOpacity,
                 valueText = "${(settings.textOpacity * 100).toInt()}%",
                 range = 0.3f..1f,
@@ -199,21 +231,14 @@ private fun UserSettings(
             ) { scope.launch { repo.updateTextOpacity(it) } }
 
             SwitchSetting(
-                title = "Open subtitles when starting",
-                subtitle = "Show the floating subtitles over other apps as soon as you press Start",
+                title = "开始识别时自动弹出悬浮窗",
+                subtitle = "点击「开始字幕」后自动显示双语悬浮窗，方便切到视频 App 观看",
                 checked = settings.isAutoOverlayEnabled,
                 tag = "toggle_auto_overlay"
             ) { scope.launch { repo.updateAutoOverlay(it) } }
-
-            SwitchSetting(
-                title = "Show original speech",
-                subtitle = "Show what was said above the translation",
-                checked = settings.showOriginalSpeech,
-                tag = "toggle_show_original"
-            ) { scope.launch { repo.updateShowOriginalSpeech(it) } }
         }
 
-        ResetButton(text = "Reset to defaults", tag = "reset_settings_button") {
+        ResetButton(text = "恢复默认外观与翻译设置", tag = "reset_settings_button") {
             scope.launch { repo.resetUserDefaults() }
         }
 
@@ -233,9 +258,9 @@ private fun UserSettings(
                 Icon(Icons.Default.Build, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Developer settings", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text("高级音频与断句调优", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Audio and recognition tuning. The defaults work for most audio.",
+                        "断句停顿时长、软切分阈值与文字描边参数（默认值已针对英语视频调优）",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -269,141 +294,96 @@ private fun DeveloperSettings(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack, modifier = Modifier.testTag("developer_settings_back")) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
             }
             Column {
-                Text("Developer settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("高级调优设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(
-                    "Changes apply the next time subtitles start.",
+                    "修改将在下次点击「开始字幕」时生效",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
 
-        SettingsGroup(icon = Icons.Default.GraphicEq, title = "Audio") {
+        SettingsGroup(icon = Icons.Default.GraphicEq, title = "音频预处理") {
             SwitchSetting(
-                title = "Boost quiet voices",
-                subtitle = "Raises soft, breathy or husky speech to a normal level (up to +18 dB). Default: on",
+                title = "轻声人声增益",
+                subtitle = "自动提升视频中较小的人声音量（最高 +18 dB），默认开启",
                 checked = settings.isQuietVoiceBoostEnabled,
                 tag = "toggle_quiet_boost"
             ) { scope.launch { repo.updateQuietVoiceBoost(it) } }
 
             SwitchSetting(
-                title = "Remove low rumble",
-                subtitle = "Filters hum and deep bass below 80 Hz. Speech is not affected. Default: on",
+                title = "过滤低频轰鸣（80Hz）",
+                subtitle = "滤除低频底噪与电流声，不影响正常英语人声，默认开启",
                 checked = settings.isVoiceIsolationEnabled,
                 tag = "toggle_voice_isolation"
             ) { scope.launch { repo.updateVoiceIsolation(it) } }
 
             SliderSetting(
-                title = "Background noise gate",
-                subtitle = "Turns down quiet sound between sentences. Can cut soft speakers. Default: off",
+                title = "静音门限",
+                subtitle = "句间静音抑制阈值，过高可能切掉轻声词尾，默认关闭",
                 value = settings.noiseGateThreshold,
-                valueText = if (settings.noiseGateThreshold <= 0.0005f) "Off" else "${(settings.noiseGateThreshold * 1000).toInt()}",
+                valueText = if (settings.noiseGateThreshold <= 0.0005f) "关闭" else "${(settings.noiseGateThreshold * 1000).toInt()}",
                 range = 0f..0.05f,
                 tag = "slider_noise_gate"
             ) { scope.launch { repo.updateNoiseGateThreshold(if (it < 0.001f) 0f else it) } }
         }
 
-        SettingsGroup(icon = Icons.Default.RecordVoiceOver, title = "Recognition and translation") {
+        SettingsGroup(icon = Icons.Default.RecordVoiceOver, title = "流式断句与防卡死") {
             SliderSetting(
-                title = "Pause that ends a sentence",
-                subtitle = "Longer keeps sentences together; shorter shows translations sooner. Default: ${format1(defaults.silenceEndpointDelay)} s",
+                title = "停顿断句时长",
+                subtitle = "说话人停顿超过该时长即定稿推入上区，默认 ${format1(defaults.silenceEndpointDelay)} 秒",
                 value = settings.silenceEndpointDelay,
-                valueText = "${format1(settings.silenceEndpointDelay)} s",
+                valueText = "${format1(settings.silenceEndpointDelay)} 秒",
                 range = 0.3f..2.5f,
                 steps = 21,
                 tag = "slider_endpoint_delay"
             ) { scope.launch { repo.updateSilenceEndpointDelay(it) } }
 
             SliderSetting(
-                title = "Restart after no words",
-                subtitle = "How long with no recognized words before listening starts fresh. Shorter recovers faster after music or noise; longer avoids cutting slow speakers. Default: ${format1(defaults.noSpeechRestartDelay)} s",
-                value = settings.noSpeechRestartDelay,
-                valueText = "${format1(settings.noSpeechRestartDelay)} s",
-                range = 0.5f..3f,
-                steps = 24,
-                tag = "slider_no_speech_restart"
-            ) { scope.launch { repo.updateNoSpeechRestartDelay(it) } }
-
-            SliderSetting(
-                title = "Shortest sentence",
-                subtitle = "A pause only ends a sentence once it is at least this long, so short fragments are not translated on their own. Default: off",
-                value = settings.minSentenceLength,
-                valueText = if (settings.minSentenceLength < 0.05f) "Off" else "${format1(settings.minSentenceLength)} s",
-                range = 0f..3f,
-                steps = 29,
-                tag = "slider_min_sentence"
-            ) { scope.launch { repo.updateMinSentenceLength(it) } }
-
-            ChoiceSetting(
-                title = "One-character lines",
-                subtitle = "When a sentence ends after one character: join it to the start of the next sentence so the meaning stays whole, drop it as noise, or keep it as its own line. Default: join",
-                options = listOf(0 to "Join next", 1 to "Drop", 2 to "Keep"),
-                selected = settings.singleCharacterMode,
-                tagPrefix = "chip_single_char_"
-            ) { scope.launch { repo.updateSingleCharacterMode(it) } }
-
-            SwitchSetting(
-                title = "Translate whole sentences",
-                subtitle = "Hold the pieces of a sentence that is split by a short pause and translate it once it is finished. Better translations, slightly later. Default: on",
-                checked = settings.isSentenceJoiningEnabled,
-                tag = "toggle_sentence_joining"
-            ) { scope.launch { repo.updateSentenceJoining(it) } }
-
-            SwitchSetting(
-                title = "Filter music and noise",
-                subtitle = "Drop recognized text that looks like music or noise: filler sounds, repeated syllables, and stray characters in another script (for example Chinese characters during English speech). Default: on",
-                checked = settings.isNoiseTextFilterEnabled,
-                tag = "toggle_noise_text_filter"
-            ) { scope.launch { repo.updateNoiseTextFilter(it) } }
-
-            SliderSetting(
-                title = "Longest sentence",
-                subtitle = "Non-stop speech is split after this long. Default: ${defaults.maxUtteranceWindow.toInt()} s",
+                title = "单句最长时长（防憋字）",
+                subtitle = "连续不换气说话超过该时长自动软切分，默认 ${format1(defaults.maxUtteranceWindow)} 秒",
                 value = settings.maxUtteranceWindow,
-                valueText = "${settings.maxUtteranceWindow.toInt()} s",
+                valueText = "${format1(settings.maxUtteranceWindow)} 秒",
                 range = 5f..25f,
                 steps = 19,
                 tag = "slider_max_utterance"
             ) { scope.launch { repo.updateMaxUtteranceWindow(it) } }
 
-            SliderSetting(
-                title = "Auto-detect certainty",
-                subtitle = "How sure language detection must be before switching language. Default: ${(defaults.languageIdConfidence * 100).toInt()}%",
-                value = settings.languageIdConfidence,
-                valueText = "${(settings.languageIdConfidence * 100).toInt()}%",
-                range = 0.3f..0.9f,
-                steps = 11,
-                tag = "slider_lang_confidence"
-            ) { scope.launch { repo.updateLanguageIdConfidence(it) } }
+            SwitchSetting(
+                title = "整句语义拼接",
+                subtitle = "短停顿拆开的半句尽量合并为完整句子再定稿翻译，默认开启",
+                checked = settings.isSentenceJoiningEnabled,
+                tag = "toggle_sentence_joining"
+            ) { scope.launch { repo.updateSentenceJoining(it) } }
 
             SwitchSetting(
-                title = "Recover from stalls",
-                subtitle = "Restart recognition if audio flows but no new words appear for 8 s. Default: on",
+                title = "过滤音乐与乱码文本",
+                subtitle = "自动拦截纯音乐、掌声或误识别产生的异常字符，默认开启",
+                checked = settings.isNoiseTextFilterEnabled,
+                tag = "toggle_noise_text_filter"
+            ) { scope.launch { repo.updateNoiseTextFilter(it) } }
+
+            SwitchSetting(
+                title = "流式防卡死看门狗",
+                subtitle = "持续有声音但 8 秒无识别输出时自动重置识别流，默认开启",
                 checked = settings.isAntiFreezeWatchdogEnabled,
                 tag = "toggle_anti_freeze"
             ) { scope.launch { repo.updateAntiFreezeWatchdog(it) } }
-
-            SwitchSetting(
-                title = "Save recognizer audio",
-                subtitle = "Records up to 2 minutes of the audio the speech engine receives, for troubleshooting. Default: off",
-                checked = settings.isDebugAudioRecordingEnabled,
-                tag = "toggle_debug_record"
-            ) { scope.launch { repo.updateDebugAudioRecording(it) } }
         }
 
-        SettingsGroup(icon = Icons.Default.TextFields, title = "Subtitle rendering") {
+        SettingsGroup(icon = Icons.Default.TextFields, title = "文字描边阴影") {
             SwitchSetting(
-                title = "Text shadow",
-                subtitle = "Keeps text readable over bright video. Default: on",
+                title = "字幕文字阴影",
+                subtitle = "在亮色视频画面上提升字幕可读性，默认开启",
                 checked = settings.isTextOutlineShadowEnabled,
                 tag = "toggle_text_shadow"
             ) { scope.launch { repo.updateTextOutlineShadow(it) } }
 
             SliderSetting(
-                title = "Shadow softness",
+                title = "阴影柔和度",
                 value = settings.textShadowRadius,
                 valueText = format1(settings.textShadowRadius),
                 range = 0f..10f,
@@ -412,15 +392,13 @@ private fun DeveloperSettings(
             ) { scope.launch { repo.updateTextShadowRadius(it) } }
         }
 
-        ResetButton(text = "Reset developer settings", tag = "reset_developer_settings_button") {
+        ResetButton(text = "恢复高级默认参数", tag = "reset_developer_settings_button") {
             scope.launch { repo.resetDeveloperDefaults() }
         }
 
         Spacer(modifier = Modifier.height(24.dp))
     }
 }
-
-private val LINGER_CHOICES = listOf(2f, 4f, 7f, 0f)
 
 private fun format1(value: Float) = String.format(Locale.US, "%.1f", value)
 

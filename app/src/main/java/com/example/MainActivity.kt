@@ -6,6 +6,7 @@ import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -20,6 +21,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.example.overlay.FloatingSubtitleService
 import com.example.ui.AudioTranslatorViewModel
 import com.example.ui.MainScreen
 import com.example.ui.theme.MyApplicationTheme
@@ -31,16 +33,28 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: AudioTranslatorViewModel by viewModels()
 
-    // Activity result launcher for MediaProjection permission dialog
+    // MediaProjection permission result launcher with detailed ColorOS / Android 14+ diagnostics
     private val mediaProjectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-            // Window first: if the capture fails right away, the service can close it again
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            viewModel.dismissError()
+            // Start foreground service FIRST so MediaProjection token is consumed only after
+            // ServiceCompat.startForeground(..., FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION) runs.
+            viewModel.startInternalCapture(result.resultCode, data)
             openOverlayIfEnabled()
-            viewModel.startInternalCapture(result.resultCode, result.data!!)
         } else {
-            viewModel.showError("Audio capture permission was denied or cancelled.")
+            val codeDesc = when (result.resultCode) {
+                Activity.RESULT_CANCELED -> "RESULT_CANCELED(0)"
+                Activity.RESULT_OK -> "RESULT_OK(-1)"
+                else -> "code=${result.resultCode}"
+            }
+            val dataDesc = if (data == null) "空" else "非空"
+            viewModel.showError(
+                "系统内录授权未完成（$codeDesc，data=$dataDesc）。" +
+                    "若您已点击“整个屏幕/立即开始”仍提示失败，请先关闭其他悬浮球或护眼滤镜，再重试一次。"
+            )
         }
     }
 
@@ -54,16 +68,31 @@ class MainActivity : ComponentActivity() {
     ) { permissions ->
         val recordAudioGranted = permissions[Manifest.permission.RECORD_AUDIO]
             ?: (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        val notificationsGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            permissions[Manifest.permission.POST_NOTIFICATIONS]
+                ?: (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+        } else {
+            true
+        }
+
+        if (!notificationsGranted) {
+            Toast.makeText(
+                this,
+                "建议开启通知权限，以确保系统内录前台服务在后台稳定运行",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+
         if (recordAudioGranted) {
             if (pendingMicCapture) {
-                openOverlayIfEnabled()
                 viewModel.startMicCapture()
+                openOverlayIfEnabled()
             } else {
                 launchScreenCaptureIntent()
             }
         } else {
-            viewModel.showError("Audio recording permission is required to capture sound.")
-            Toast.makeText(this, "Permission denied: Audio Recording", Toast.LENGTH_SHORT).show()
+            viewModel.showError("未获得麦克风/音频录制权限，无法采集音频。请在系统设置中允许本应用使用麦克风权限。")
+            Toast.makeText(this, "未获得音频录制权限", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -74,7 +103,7 @@ class MainActivity : ComponentActivity() {
         if (hasOverlayPermission()) {
             onOverlayAllowed(quiet = false)
         } else {
-            viewModel.showError("Floating window overlay permission was not granted.")
+            viewModel.showError("未开启悬浮窗权限（显示在其他应用上层），字幕将暂时无法悬浮在视频上方。")
             resumePendingCapture()
         }
     }
@@ -123,7 +152,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         viewModel.startFloatingOverlay()
-        if (!quiet) Toast.makeText(this, "Floating subtitles on", Toast.LENGTH_SHORT).show()
+        if (!quiet) Toast.makeText(this, "悬浮字幕已开启", Toast.LENGTH_SHORT).show()
     }
 
     private fun resumePendingCapture() {
@@ -153,7 +182,7 @@ class MainActivity : ComponentActivity() {
                     return@launch
                 }
             }
-            val explanation = "Allow 'Display over other apps' so subtitles can float over videos and games."
+            val explanation = "请允许「悬浮窗 / 显示在其他应用上层」权限，以便实时字幕悬浮在视频画面上方。"
             Toast.makeText(this@MainActivity, explanation, Toast.LENGTH_LONG).show()
             viewModel.showError(explanation)
             try {
@@ -165,8 +194,8 @@ class MainActivity : ComponentActivity() {
             } catch (e: Exception) {
                 try {
                     overlayPermissionLauncher.launch(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
-                } catch (e: Exception) {
-                    viewModel.showError("This phone has no screen for \"Display over other apps\", so subtitles can't float over other apps.")
+                } catch (ex: Exception) {
+                    viewModel.showError("无法打开系统悬浮窗设置页（${ex.javaClass.simpleName}）：${ex.localizedMessage}")
                     resumePendingCapture()
                 }
             }
@@ -201,8 +230,8 @@ class MainActivity : ComponentActivity() {
             permissionLauncher.launch(permissionsToRequest.toTypedArray())
         } else {
             if (isMic) {
-                openOverlayIfEnabled()
                 viewModel.startMicCapture()
+                openOverlayIfEnabled()
             } else {
                 launchScreenCaptureIntent()
             }
@@ -211,15 +240,30 @@ class MainActivity : ComponentActivity() {
 
     private fun launchScreenCaptureIntent() {
         val mediaProjectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
-        if (mediaProjectionManager != null) {
-            try {
-                val captureIntent = mediaProjectionManager.createScreenCaptureIntent()
-                mediaProjectionLauncher.launch(captureIntent)
-            } catch (e: Exception) {
-                viewModel.showError("Failed to initiate screen/audio capture: ${e.localizedMessage}")
+        if (mediaProjectionManager == null) {
+            viewModel.showError("当前设备不支持 MediaProjection 系统内录服务。")
+            return
+        }
+        // ColorOS / Android 14+ guard: hide any active overlay window BEFORE launching the system
+        // screen-capture dialog so tapjacking protection does not cancel the user's confirmation.
+        if (FloatingSubtitleService.isOverlayActive.value) {
+            viewModel.stopFloatingOverlay()
+        }
+        try {
+            val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                try {
+                    mediaProjectionManager.createScreenCaptureIntent(
+                        MediaProjectionConfig.createConfigForDefaultDisplay()
+                    )
+                } catch (_: Throwable) {
+                    mediaProjectionManager.createScreenCaptureIntent()
+                }
+            } else {
+                mediaProjectionManager.createScreenCaptureIntent()
             }
-        } else {
-            viewModel.showError("MediaProjection service unavailable on this device.")
+            mediaProjectionLauncher.launch(captureIntent)
+        } catch (e: Exception) {
+            viewModel.showError("无法拉起系统内录授权弹窗（${e.javaClass.simpleName}）：${e.localizedMessage}")
         }
     }
 

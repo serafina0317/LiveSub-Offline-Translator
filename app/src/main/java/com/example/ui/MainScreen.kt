@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -46,6 +47,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -72,17 +74,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.asr.BundledModelState
 import com.example.asr.SpeechValidator
 import com.example.data.TranscriptEntity
 import com.example.ui.components.AudioVisualizer
 import com.example.ui.components.HistoryBottomSheet
-import com.example.ui.components.LanguageSelectorRow
 import kotlinx.coroutines.flow.StateFlow
 
 private const val TAB_TRANSLATE = 0
@@ -103,8 +105,6 @@ fun MainScreen(
     var selectedTab by remember { mutableIntStateOf(TAB_TRANSLATE) }
     var showHistorySheet by remember { mutableStateOf(false) }
 
-    // On cold launch, load the selected speech model if it is installed. Nothing is downloaded
-    // automatically; if no model is installed, the Translate tab points to Models.
     LaunchedEffect(Unit) {
         viewModel.initializeSpeechRecognizer()
     }
@@ -115,12 +115,12 @@ fun MainScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("LiveSub", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text("英语双语字幕", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text(
                             text = when (selectedTab) {
-                                TAB_TRANSLATE -> "Live subtitles for any app"
-                                TAB_MODELS -> "Speech models and language packs"
-                                else -> "How subtitles look and behave"
+                                TAB_TRANSLATE -> "英语视频实时听写 · 英中双语字幕"
+                                TAB_MODELS -> "离线英文语音模型与翻译包管理"
+                                else -> "听写模式、翻译引擎与字幕外观"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -130,7 +130,7 @@ fun MainScreen(
                 actions = {
                     if (selectedTab == TAB_TRANSLATE) {
                         IconButton(onClick = { showHistorySheet = true }, modifier = Modifier.testTag("history_button")) {
-                            Icon(Icons.Default.History, contentDescription = "History")
+                            Icon(Icons.Default.History, contentDescription = "历史记录")
                         }
                     }
                 },
@@ -139,9 +139,9 @@ fun MainScreen(
         },
         bottomBar = {
             NavigationBar(modifier = Modifier.testTag("main_navigation_bar")) {
-                NavTab(selectedTab == TAB_TRANSLATE, Icons.Default.Translate, "Translate", "tab_translate") { selectedTab = TAB_TRANSLATE }
-                NavTab(selectedTab == TAB_MODELS, Icons.Default.Download, "Models", "tab_manage_models") { selectedTab = TAB_MODELS }
-                NavTab(selectedTab == TAB_SETTINGS, Icons.Outlined.Settings, "Settings", "tab_settings") { selectedTab = TAB_SETTINGS }
+                NavTab(selectedTab == TAB_TRANSLATE, Icons.Default.Translate, "字幕", "tab_translate") { selectedTab = TAB_TRANSLATE }
+                NavTab(selectedTab == TAB_MODELS, Icons.Default.Download, "模型", "tab_manage_models") { selectedTab = TAB_MODELS }
+                NavTab(selectedTab == TAB_SETTINGS, Icons.Outlined.Settings, "设置", "tab_settings") { selectedTab = TAB_SETTINGS }
             }
         }
     ) { innerPadding ->
@@ -158,7 +158,8 @@ fun MainScreen(
                     history = history,
                     onRequestCapturePermission = onRequestCapturePermission,
                     onRequestOverlayPermission = onRequestOverlayPermission,
-                    onOpenModels = { selectedTab = TAB_MODELS }
+                    onOpenModels = { selectedTab = TAB_MODELS },
+                    onOpenSettings = { selectedTab = TAB_SETTINGS }
                 )
                 TAB_MODELS -> ModelManagementScreen(viewModel = viewModel)
                 else -> SettingsScreen(viewModel = viewModel, onOpenModels = { selectedTab = TAB_MODELS })
@@ -215,7 +216,7 @@ private fun ErrorBanner(message: String?, onDismiss: () -> Unit) {
                     modifier = Modifier.weight(1f)
                 )
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = MaterialTheme.colorScheme.onErrorContainer)
+                    Icon(Icons.Default.Close, contentDescription = "关闭提示", tint = MaterialTheme.colorScheme.onErrorContainer)
                 }
             }
         }
@@ -228,74 +229,70 @@ private fun TranslateTab(
     history: List<TranscriptEntity>,
     onRequestCapturePermission: (isMic: Boolean) -> Unit,
     onRequestOverlayPermission: () -> Unit,
-    onOpenModels: () -> Unit
+    onOpenModels: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     val isCapturing by viewModel.isCapturing.collectAsStateWithLifecycle()
-    val sourceLang by viewModel.sourceLanguage.collectAsStateWithLifecycle()
-    val targetLang by viewModel.targetLanguage.collectAsStateWithLifecycle()
     val translatedSpeech by viewModel.liveDraftTranslation.collectAsStateWithLifecycle()
     val partialSpeech by viewModel.livePartialSpeech.collectAsStateWithLifecycle()
     val isMicMode by viewModel.isMicMode.collectAsStateWithLifecycle()
-    val lastDetectedLanguage by viewModel.lastDetectedLanguage.collectAsStateWithLifecycle()
     val isOverlayActive by viewModel.isFloatingOverlayActive.collectAsStateWithLifecycle()
     val isModelInstalled by viewModel.isSelectedAsrModelInstalled.collectAsStateWithLifecycle()
+    val bundledInitState by viewModel.bundledInitState.collectAsStateWithLifecycle()
     val settings by viewModel.appSettings.collectAsStateWithLifecycle()
-    val speechModel by viewModel.selectedAsrModel.collectAsStateWithLifecycle()
-    val speechModelName by viewModel.selectedSpeechModelName.collectAsStateWithLifecycle()
-    val selectedVoskId by viewModel.voskModelStore.selectedId.collectAsStateWithLifecycle()
     val latencyMode by viewModel.recognitionMode.collectAsStateWithLifecycle()
-    val packWarning by viewModel.translationPackWarning.collectAsStateWithLifecycle()
+    val translationEngine by viewModel.translationEngineType.collectAsStateWithLifecycle()
     val modelTooSlow by viewModel.isSpeechModelTooSlow.collectAsStateWithLifecycle()
+    val speechModelName by viewModel.selectedSpeechModelName.collectAsStateWithLifecycle()
+
+    val isExtractingBundled = bundledInitState is BundledModelState.Extracting
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp)
     ) {
-        if (!isModelInstalled) {
+        // First-launch silent extraction progress bar for bundled offline models
+        if (bundledInitState is BundledModelState.Extracting) {
+            val extracting = bundledInitState as BundledModelState.Extracting
+            BundledInitCard(progress = extracting.progress, message = extracting.message)
+            Spacer(modifier = Modifier.height(10.dp))
+        } else if (bundledInitState is BundledModelState.Error) {
+            val err = bundledInitState as BundledModelState.Error
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = err.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        } else if (!isModelInstalled) {
             SetupCard(onOpenModels = onOpenModels)
             Spacer(modifier = Modifier.height(10.dp))
         }
 
-        // The phrase model falls behind live speech on this phone: suggest a faster one
         if (isCapturing && modelTooSlow) {
-            SlowModelCard(modelName = speechModelName, onOpenModels = onOpenModels)
+            SlowModelCard(modelName = speechModelName, onOpenSettings = onOpenSettings)
             Spacer(modifier = Modifier.height(10.dp))
         }
 
-        // Speech is recognized but can't be translated: say why, instead of silently showing nothing
-        packWarning?.let { warning ->
-            PackMissingCard(message = warning, onOpenModels = onOpenModels)
-            Spacer(modifier = Modifier.height(10.dp))
-        }
-
-        LanguageSelectorRow(
-            sourceLang = sourceLang,
-            targetLang = targetLang,
-            availableLanguages = viewModel.availableLanguages,
-            targetLanguages = viewModel.targetAvailableLanguages,
-            detectedLanguageHint = lastDetectedLanguage,
-            onSourceSelected = { viewModel.setSourceLanguage(it) },
-            onTargetSelected = { viewModel.setTargetLanguage(it) },
-            onSwap = { viewModel.swapLanguages() }
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        SpeechModelLine(
-            modelName = speechModelName,
-            latency = if (selectedVoskId != null) "Vosk" else latencyLabel(latencyMode),
-            isInstalled = isModelInstalled,
-            help = if (selectedVoskId != null) {
-                LanguageHelp("$speechModelName is a Vosk model you imported. It only understands the language it was made for.", isWarning = false)
-            } else {
-                languageHelp(sourceLang, speechModel)
-            },
-            onChange = onOpenModels
+        // Minimalist status summary: bundled English model readiness + current translation engine
+        ReadyStatusCard(
+            isReady = isModelInstalled && !isExtractingBundled,
+            modeLabel = latencyLabel(latencyMode),
+            engineLabel = translationEngine.label,
+            onClick = onOpenSettings
         )
 
         Spacer(modifier = Modifier.height(10.dp))
 
+        // Core element 1: Audio source toggle (Phone internal audio / Microphone)
         AudioSourceSelector(
             isMicMode = isMicMode,
             enabled = !isCapturing,
@@ -304,6 +301,7 @@ private fun TranslateTab(
 
         Spacer(modifier = Modifier.height(10.dp))
 
+        // Live bilingual subtitle preview feed
         LiveFeedCard(
             history = history,
             isCapturing = isCapturing,
@@ -314,11 +312,13 @@ private fun TranslateTab(
 
         Spacer(modifier = Modifier.height(10.dp))
 
+        // Core element 3: Prominent Start Subtitles button + Floating overlay toggle
         CaptureControls(
             isCapturing = isCapturing,
             isMicMode = isMicMode,
             isOverlayActive = isOverlayActive,
             opensOverlayOnStart = settings.isAutoOverlayEnabled,
+            startEnabled = !isExtractingBundled,
             audioLevel = viewModel.audioLevelDb,
             onStart = { onRequestCapturePermission(isMicMode) },
             onStop = { viewModel.stopCapture() },
@@ -331,17 +331,46 @@ private fun TranslateTab(
     }
 }
 
-/**
- * Which speech model is transcribing, at which latency, and what the spoken-language choice
- * does with it. Tap to change the model.
- */
 @Composable
-private fun SpeechModelLine(
-    modelName: String,
-    latency: String,
-    isInstalled: Boolean,
-    help: LanguageHelp,
-    onChange: () -> Unit
+private fun BundledInitCard(progress: Float, message: String) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("bundled_init_card"),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(
+                text = "首次启动初始化（免下载）",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            LinearProgressIndicator(
+                progress = { progress.coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReadyStatusCard(
+    isReady: Boolean,
+    modeLabel: String,
+    engineLabel: String,
+    onClick: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -349,109 +378,68 @@ private fun SpeechModelLine(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onChange)
+            .clickable(onClick = onClick)
             .testTag("speech_model_line")
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Default.GraphicEq,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Speech model · $latency",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = modelName + if (isInstalled) "" else " (not downloaded)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        color = if (isInstalled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error
-                    )
-                }
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (isReady) Icons.Default.CheckCircle else Icons.Default.GraphicEq,
+                contentDescription = null,
+                tint = if (isReady) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Change",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
+                    text = if (isReady) "内置英文离线模型已就绪 · $modeLabel" else "英文语音模型准备中…",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "英 → 简中 · 翻译引擎：$engineLabel",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Text(
-                text = help.text,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (help.isWarning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = if (help.isWarning) FontWeight.SemiBold else FontWeight.Normal,
-                modifier = Modifier.padding(top = 4.dp, start = 28.dp)
+                text = "切换",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
             )
         }
     }
 }
 
-/** The speech model takes longer than the speech itself, so subtitles lag and speech is skipped. */
 @Composable
-private fun SlowModelCard(modelName: String, onOpenModels: () -> Unit) {
+private fun SlowModelCard(modelName: String, onOpenSettings: () -> Unit) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("speech_model_too_slow_card"),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
     ) {
-        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "$modelName is too slow for this phone",
+                    text = "当前识别模型（$modelName）处理偏慢",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onErrorContainer
                 )
                 Text(
-                    text = "Subtitles fall behind and some speech is skipped. Try a faster model " +
-                        "(Whisper Base, SenseVoice or Moonshine) or the Instant latency.",
+                    text = "建议在设置中切换为「流式同步优先」以获得更低延迟。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onErrorContainer
                 )
             }
-            TextButton(onClick = onOpenModels) { Text("Models") }
-        }
-    }
-}
-
-/** A translation pack is missing: subtitles can't appear until it is downloaded. */
-@Composable
-private fun PackMissingCard(message: String, onOpenModels: () -> Unit) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("translation_pack_missing_card"),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
-    ) {
-        Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Translate, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onErrorContainer
-                )
-                Text(
-                    text = "Speech is heard but can't be translated. Download the pack in Models.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer
-                )
-            }
-            TextButton(onClick = onOpenModels) { Text("Models") }
+            TextButton(onClick = onOpenSettings) { Text("去设置") }
         }
     }
 }
@@ -462,13 +450,13 @@ private fun SetupCard(onOpenModels: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .testTag("asr_model_missing_card"),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
     ) {
         Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(38.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primary),
                 contentAlignment = Alignment.Center
@@ -477,15 +465,19 @@ private fun SetupCard(onOpenModels: () -> Unit) {
             }
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text("Get set up", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer)
                 Text(
-                    "Download a speech model for the language you'll listen to. It runs on your phone.",
+                    "英文语音模型未就绪",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                Text(
+                    "请前往「模型」页检查或下载离线英文语音识别模型。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onPrimaryContainer
                 )
             }
-            TextButton(onClick = onOpenModels) { Text("Models") }
+            TextButton(onClick = onOpenModels) { Text("模型页") }
         }
     }
 }
@@ -501,7 +493,7 @@ private fun AudioSourceSelector(isMicMode: Boolean, enabled: Boolean, onSelect: 
                 enabled = enabled,
                 shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                 icon = { Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                label = { Text("Phone audio") },
+                label = { Text("手机内录") },
                 modifier = Modifier.testTag("chip_internal_audio")
             )
             SegmentedButton(
@@ -510,12 +502,12 @@ private fun AudioSourceSelector(isMicMode: Boolean, enabled: Boolean, onSelect: 
                 enabled = enabled,
                 shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
                 icon = { Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                label = { Text("Microphone") },
+                label = { Text("麦克风") },
                 modifier = Modifier.testTag("chip_microphone")
             )
         }
         Text(
-            text = if (isMicMode) "Listens to people talking around you" else "Listens to videos, games and other apps on this phone",
+            text = if (isMicMode) "采集周围环境人声或外放英语视频声音" else "直接采集手机/平板内部播放的视频声音（无环境杂音）",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 4.dp, top = 4.dp)
@@ -533,11 +525,9 @@ private fun LiveFeedCard(
 ) {
     val context = LocalContext.current
     val listState = rememberLazyListState()
-    // History is stored newest first; the feed reads top to bottom like a chat
     val feed = remember(history) { history.take(100).asReversed() }
     val showLiveCard = isCapturing && SpeechValidator.isGenuineSpeech(partialSpeech)
 
-    // Keep the newest line in view
     LaunchedEffect(feed.size, partialSpeech, translatedSpeech, showLiveCard) {
         val lastIndex = feed.size - 1 + (if (showLiveCard) 1 else 0)
         if (lastIndex >= 0) listState.animateScrollToItem(lastIndex)
@@ -552,7 +542,7 @@ private fun LiveFeedCard(
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)) {
-                Text("Subtitles", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("实时字幕记录", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 if (isCapturing) ListeningPill()
             }
 
@@ -568,18 +558,16 @@ private fun LiveFeedCard(
                         FeedItem(
                             original = item.originalText,
                             translation = item.translatedText,
-                            meta = remember(item.timestamp, item.sourceLanguage, item.targetLanguage) {
-                                val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                            meta = remember(item.timestamp) {
+                                java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
                                     .format(java.util.Date(item.timestamp))
-                                "$time · ${item.sourceLanguage.uppercase()} → ${item.targetLanguage.uppercase()}"
                             },
                             isLive = false,
                             onClick = {
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                clipboard?.setPrimaryClip(
-                                    android.content.ClipData.newPlainText("Translation", "${item.originalText}\n${item.translatedText}")
-                                )
-                                android.widget.Toast.makeText(context, "Copied", android.widget.Toast.LENGTH_SHORT).show()
+                                val clipText = if (item.translatedText.isNotBlank()) "${item.originalText}\n${item.translatedText}" else item.originalText
+                                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("双语字幕", clipText))
+                                android.widget.Toast.makeText(context, "已复制字幕", android.widget.Toast.LENGTH_SHORT).show()
                             },
                             modifier = Modifier.testTag("transcript_history_item_${item.id}")
                         )
@@ -587,10 +575,9 @@ private fun LiveFeedCard(
                     if (showLiveCard) {
                         item {
                             FeedItem(
-                                // showLiveCard already requires partialSpeech to be real speech
                                 original = partialSpeech,
                                 translation = translatedSpeech.takeIf { SpeechValidator.isGenuineSpeech(it) }.orEmpty(),
-                                meta = "Now",
+                                meta = "正在说…",
                                 isLive = true,
                                 onClick = null,
                                 modifier = Modifier.testTag("live_streaming_transcript_card")
@@ -620,28 +607,37 @@ private fun FeedItem(
             .then(if (onClick != null) Modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick) else Modifier)
     ) {
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-            if (translation.isNotBlank()) {
+            // English primary on top, Chinese secondary below
+            if (original.isNotBlank()) {
                 Text(
-                    text = translation,
-                    style = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content),
+                    text = original,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontFamily = FontFamily.SansSerif,
+                        textDirection = TextDirection.Content
+                    ),
                     fontWeight = FontWeight.SemiBold,
                     color = if (isLive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-            if (original.isNotBlank()) {
+            if (translation.isNotBlank()) {
                 Text(
-                    text = original,
+                    text = translation,
                     style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Content),
-                    fontStyle = FontStyle.Italic,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
+                    color = if (isLive) {
+                        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 3.dp)
                 )
             }
             Text(
                 text = meta,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (isLive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                color = if (isLive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                 modifier = Modifier.padding(top = 4.dp)
             )
         }
@@ -660,7 +656,7 @@ private fun EmptyFeed(isCapturing: Boolean) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(
                 modifier = Modifier
-                    .size(64.dp)
+                    .size(60.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center
@@ -669,20 +665,20 @@ private fun EmptyFeed(isCapturing: Boolean) {
                     imageVector = if (isCapturing) Icons.Default.GraphicEq else Icons.Default.Subtitles,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(30.dp)
+                    modifier = Modifier.size(28.dp)
                 )
             }
             Spacer(modifier = Modifier.height(14.dp))
             Text(
-                text = if (isCapturing) "Listening…" else "No subtitles yet",
+                text = if (isCapturing) "正在聆听英语语音…" else "准备就绪",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = if (isCapturing) "Play a video or start talking. Subtitles appear here and over your other apps."
-                else "Press Start, then open any video or game. Tap a line later to copy it.",
+                text = if (isCapturing) "请播放英文视频或开始讲话，字幕将实时显示在悬浮窗中。"
+                else "点击下方「开始字幕」，即可切回视频 App 观看实时英中双语悬浮字幕。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
@@ -710,8 +706,12 @@ private fun ListeningPill() {
                     .background(MaterialTheme.colorScheme.primary)
             )
             Spacer(modifier = Modifier.width(5.dp))
-            Text("Listening", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onPrimaryContainer)
+            Text(
+                "识别中",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onPrimaryContainer
+            )
         }
     }
 }
@@ -722,6 +722,7 @@ private fun CaptureControls(
     isMicMode: Boolean,
     isOverlayActive: Boolean,
     opensOverlayOnStart: Boolean,
+    startEnabled: Boolean,
     audioLevel: StateFlow<Float>,
     onStart: () -> Unit,
     onStop: () -> Unit,
@@ -731,10 +732,10 @@ private fun CaptureControls(
         if (isCapturing) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 8.dp)) {
                 Text(
-                    text = if (isMicMode) "Microphone" else "Phone audio",
+                    text = if (isMicMode) "麦克风输入" else "系统内录",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.width(92.dp)
+                    modifier = Modifier.width(84.dp)
                 )
                 AudioVisualizer(isCapturing = true, audioDbFlow = audioLevel, modifier = Modifier.weight(1f))
             }
@@ -753,11 +754,12 @@ private fun CaptureControls(
                 ) {
                     Icon(Icons.Default.Stop, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Stop", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("停止字幕", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
             } else {
                 Button(
                     onClick = onStart,
+                    enabled = startEnabled,
                     shape = RoundedCornerShape(28.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -766,11 +768,14 @@ private fun CaptureControls(
                 ) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Start subtitles", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (startEnabled) "开始字幕" else "模型初始化中…",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
             Spacer(modifier = Modifier.width(10.dp))
-            // Floating subtitles on/off
             FilledTonalIconToggleButton(
                 checked = isOverlayActive,
                 onCheckedChange = { onToggleOverlay() },
@@ -780,15 +785,15 @@ private fun CaptureControls(
             ) {
                 Icon(
                     Icons.Default.Subtitles,
-                    contentDescription = if (isOverlayActive) "Hide floating subtitles" else "Show floating subtitles"
+                    contentDescription = if (isOverlayActive) "隐藏悬浮字幕" else "显示悬浮字幕"
                 )
             }
         }
 
         if (!isCapturing) {
             Text(
-                text = if (opensOverlayOnStart) "Subtitles float over your other apps once you start"
-                else "Use the subtitles button to float them over other apps",
+                text = if (opensOverlayOnStart) "开始后将自动弹出悬浮字幕窗口，覆盖在视频上方"
+                else "点击右侧字幕按钮可手动开启悬浮窗",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,

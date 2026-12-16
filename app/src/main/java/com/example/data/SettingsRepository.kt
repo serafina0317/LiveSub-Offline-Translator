@@ -40,6 +40,8 @@ data class AppSettings(
     // ---- User: recognition ----
     // NoiseReduction code: 0 off, 1 normal (some original audio mixed back in), 2 strong
     val noiseReduction: Int = com.example.audio.NoiseReduction.DEFAULT.code,
+    // Free translation engine code: 0 Bing CN (default), 1 ML Kit Offline, 2 Google Online
+    val translationEngine: Int = com.example.translate.TranslationEngineType.BING_CN.code,
 
     // ---- User: subtitles ----
     val subtitleLingerTimeSeconds: Float = 0.0f, // 1 to 10 s, or 0 for "keep on screen"
@@ -76,6 +78,7 @@ class SettingsRepository(context: Context) {
         val KEY_NOISE_GATE = floatPreferencesKey("pref_noise_gate")
         val KEY_QUIET_BOOST = booleanPreferencesKey("pref_quiet_voice_boost")
         val KEY_NOISE_REDUCTION = intPreferencesKey("pref_noise_reduction")
+        val KEY_TRANSLATION_ENGINE = intPreferencesKey("pref_translation_engine")
         val KEY_NO_SPEECH_RESTART = floatPreferencesKey("pref_no_speech_restart")
         val KEY_MIN_SENTENCE = floatPreferencesKey("pref_min_sentence_length")
         val KEY_SINGLE_CHAR_MODE = intPreferencesKey("pref_single_char_mode")
@@ -123,6 +126,7 @@ class SettingsRepository(context: Context) {
             isAntiFreezeWatchdogEnabled = preferences[PreferencesKeys.KEY_ANTI_FREEZE] ?: d.isAntiFreezeWatchdogEnabled,
             isDebugAudioRecordingEnabled = preferences[PreferencesKeys.KEY_DEBUG_RECORD] ?: d.isDebugAudioRecordingEnabled,
             noiseReduction = preferences[PreferencesKeys.KEY_NOISE_REDUCTION] ?: d.noiseReduction,
+            translationEngine = preferences[PreferencesKeys.KEY_TRANSLATION_ENGINE] ?: d.translationEngine,
             subtitleLingerTimeSeconds = preferences[PreferencesKeys.KEY_LINGER_TIME] ?: d.subtitleLingerTimeSeconds,
             overlayOpacity = preferences[PreferencesKeys.KEY_OPACITY] ?: d.overlayOpacity,
             textOpacity = (preferences[PreferencesKeys.KEY_TEXT_OPACITY] ?: d.textOpacity).coerceIn(0.3f, 1.0f),
@@ -160,6 +164,10 @@ class SettingsRepository(context: Context) {
 
     suspend fun updateNoiseReduction(code: Int) {
         appContext.dataStore.edit { it[PreferencesKeys.KEY_NOISE_REDUCTION] = code }
+    }
+
+    suspend fun updateTranslationEngine(code: Int) {
+        appContext.dataStore.edit { it[PreferencesKeys.KEY_TRANSLATION_ENGINE] = code }
     }
 
     suspend fun updateDebugAudioRecording(enabled: Boolean) {
@@ -321,6 +329,7 @@ class SettingsRepository(context: Context) {
         appContext.dataStore.edit { preferences ->
             listOf(
                 PreferencesKeys.KEY_NOISE_REDUCTION,
+                PreferencesKeys.KEY_TRANSLATION_ENGINE,
                 PreferencesKeys.KEY_LINGER_TIME,
                 PreferencesKeys.KEY_OPACITY,
                 PreferencesKeys.KEY_TEXT_OPACITY,

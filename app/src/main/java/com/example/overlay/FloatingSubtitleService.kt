@@ -320,6 +320,14 @@ class FloatingSubtitleService : Service() {
                             SettingsRepository(applicationContext).updateNoiseReduction(code)
                         } catch (_: Exception) {}
                     }
+                },
+                onTranslationEngineChanged = { engineType ->
+                    AudioCaptureService.getTranslatorEngine(applicationContext).setTranslationEngine(engineType)
+                    settingsSaveScope.launch {
+                        try {
+                            SettingsRepository(applicationContext).updateTranslationEngine(engineType.code)
+                        } catch (_: Exception) {}
+                    }
                 }
             )
         }
@@ -371,6 +379,7 @@ class FloatingSubtitleService : Service() {
                         style = SubtitleStyle.fromCode(appSettings.subtitleStyle),
                         widthDp = appSettings.overlayWidthDp,
                         isNoiseReductionEnabled = appSettings.noiseReduction != com.example.audio.NoiseReduction.OFF.code,
+                        translationEngine = com.example.translate.TranslationEngineType.fromCode(appSettings.translationEngine),
                         rollUpHistory = appSettings.rollUpHistory,
                         alignment = SubtitleAlignment.fromCode(appSettings.subtitleAlignment),
                         theme = OverlayTheme.entries.firstOrNull { it.name == appSettings.overlayTheme } ?: OverlayTheme.CINEMA_DARK
@@ -412,14 +421,15 @@ class FloatingSubtitleService : Service() {
         translationCollectJob?.cancel()
         translationCollectJob = serviceScope.launch(Dispatchers.Main.immediate) {
             translator.translationFlow.collect { result ->
-                // Status messages (pack missing, detecting language, failed) are for the app, not subtitles
+                // Status messages are not subtitles; allow empty translatedText so English still displays
+                // smoothly when offline without ML Kit pack.
                 if (!_currentSettings.value.isPaused &&
                     result.status.isTranslation &&
                     SpeechValidator.isGenuineSpeech(result.originalText) &&
-                    SpeechValidator.isGenuineSpeech(result.translatedText) &&
                     subtitleOrderGate.accept(result)
                 ) {
-                    subtitleEvents.trySend(OverlaySubtitle(result.originalText, result.translatedText, result.isFinal, result.utteranceId))
+                    val safeTranslation = if (SpeechValidator.isGenuineSpeech(result.translatedText)) result.translatedText else ""
+                    subtitleEvents.trySend(OverlaySubtitle(result.originalText, safeTranslation, result.isFinal, result.utteranceId))
                 }
             }
         }

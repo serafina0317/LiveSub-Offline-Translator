@@ -120,6 +120,7 @@ fun SubtitleOverlay(
     onControlsVisibilityChanged: (visible: Boolean, controlsHeightPx: Int) -> Unit,
     onRecognitionModeChanged: (isAccuracyMode: Boolean) -> Unit = {},
     onNoiseReductionChanged: (enabled: Boolean) -> Unit = {},
+    onTranslationEngineChanged: (com.example.translate.TranslationEngineType) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val theme = settings.theme
@@ -219,6 +220,7 @@ fun SubtitleOverlay(
                     onSettingsChanged = onSettingsChanged,
                     onRecognitionModeChanged = onRecognitionModeChanged,
                     onNoiseReductionChanged = onNoiseReductionChanged,
+                    onTranslationEngineChanged = onTranslationEngineChanged,
                     onClose = onClose
                 )
             }
@@ -820,6 +822,7 @@ private fun OverlaySettingsPanel(
     onSettingsChanged: (OverlaySettings) -> Unit,
     onRecognitionModeChanged: (Boolean) -> Unit,
     onNoiseReductionChanged: (Boolean) -> Unit,
+    onTranslationEngineChanged: (com.example.translate.TranslationEngineType) -> Unit,
     onClose: () -> Unit
 ) {
     val enSize = settings.fontSizeSp.coerceIn(12f, 28f)
@@ -906,11 +909,11 @@ private fun OverlaySettingsPanel(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-        // 3. Recognition & Audio switches
-        PanelRow(label = "识别模式") {
+        // 3. Recognition, Translation Engine & Audio switches
+        PanelRow(label = "听写模式") {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 PillButton(
-                    text = "同步出词",
+                    text = "流式同步",
                     selected = !settings.isAccuracyMode,
                     tag = "recognition_mode_speed_button"
                 ) {
@@ -922,6 +925,23 @@ private fun OverlaySettingsPanel(
                     tag = "recognition_mode_accuracy_button"
                 ) {
                     if (!settings.isAccuracyMode) onRecognitionModeChanged(true)
+                }
+            }
+        }
+
+        PanelRow(label = "翻译引擎") {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                com.example.translate.TranslationEngineType.entries.forEach { engine ->
+                    PillButton(
+                        text = engine.shortLabel,
+                        selected = settings.translationEngine == engine,
+                        tag = "overlay_engine_${engine.name.lowercase()}_button"
+                    ) {
+                        if (settings.translationEngine != engine) {
+                            onSettingsChanged(settings.copy(translationEngine = engine))
+                            onTranslationEngineChanged(engine)
+                        }
+                    }
                 }
             }
         }

@@ -183,6 +183,30 @@ class SpeechRecognizerEngine(
         internal fun countWords(text: String): Int =
             text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
 
+        private val SPACE_BEFORE_PUNCT = Regex("""\s+([,.;:!?])""")
+        private val STANDALONE_I = Regex("""\bi(?=['’\s,.!?]|$)""")
+
+        /**
+         * Polishes finalized English sentences (capitalization, standalone "I", punctuation spacing,
+         * and clean ending period when missing on multi-word sentences) before final translation.
+         */
+        internal fun polishEnglishSentence(raw: String): String {
+            val cleaned = raw.trim().replace(Regex("\\s{2,}"), " ").replace(SPACE_BEFORE_PUNCT, "$1")
+            if (cleaned.isEmpty()) return cleaned
+            // Only apply English-specific capitalization/punctuation to Latin-script text
+            if (cleaned.none { it in 'a'..'z' || it in 'A'..'Z' }) return cleaned
+            val withI = STANDALONE_I.replace(cleaned, "I")
+            val capitalized = withI.replaceFirstChar { ch ->
+                if (ch.isLowerCase()) ch.titlecase(java.util.Locale.US) else ch.toString()
+            }
+            val last = capitalized.last()
+            return if (countWords(capitalized) >= 3 && last !in setOf('.', '!', '?', '…', ',', ';', ':')) {
+                "$capitalized."
+            } else {
+                capitalized
+            }
+        }
+
         const val SINGLE_CHAR_JOIN_NEXT = 0
         const val SINGLE_CHAR_DROP = 1
         const val SINGLE_CHAR_KEEP = 2
@@ -892,7 +916,7 @@ class SpeechRecognizerEngine(
     }
 
     private fun emitFinalUtterance(clause: String, utteranceId: Long, language: String? = null) {
-        val trimmed = clause.trim()
+        val trimmed = polishEnglishSentence(clause)
         if (!SpeechValidator.isGenuineSpeech(trimmed)) {
             Log.d(TAG, "Suppressed non-speech status/diagnostic phrase from ASR emission: $trimmed")
             return

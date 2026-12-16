@@ -6,10 +6,10 @@ import com.example.asr.RecognitionMode
 import com.example.translate.SupportedLanguage
 import com.example.translate.languageDisplayName
 
-/** Short name of a latency, as shown in Settings → Preferred latency. */
+/** Short name of a latency, as shown in Settings. */
 fun latencyLabel(mode: RecognitionMode): String = when (mode) {
-    RecognitionMode.SPEED -> "Instant"
-    RecognitionMode.ACCURACY -> "About 1 second"
+    RecognitionMode.SPEED -> "流式同步优先"
+    RecognitionMode.ACCURACY -> "高精短句优先"
 }
 
 /**

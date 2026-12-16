@@ -21,6 +21,49 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Download and bundle offline English ASR, VAD, and GTCRN models into APK assets
+        run: |
+          set -euo pipefail
+          ASSETS_ROOT="app/src/main/assets/bundled_models"
+          WORK_DIR="$(mktemp -d)"
+          mkdir -p "$ASSETS_ROOT/kroko_en" "$ASSETS_ROOT/moonshine_en" "$ASSETS_ROOT/_vad" "$ASSETS_ROOT/_denoiser"
+
+          echo "=== 1. Downloading English Streaming Zipformer (kroko_en) ==="
+          curl -fL --retry 3 -o "$WORK_DIR/kroko_en.tar.bz2" \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06.tar.bz2"
+          mkdir -p "$WORK_DIR/kroko_en"
+          tar -xjf "$WORK_DIR/kroko_en.tar.bz2" -C "$WORK_DIR/kroko_en"
+          for f in encoder.onnx decoder.onnx joiner.onnx tokens.txt; do
+            SRC="$(find "$WORK_DIR/kroko_en" -type f -name "$f" | head -n 1)"
+            test -n "$SRC" && test -s "$SRC"
+            cp "$SRC" "$ASSETS_ROOT/kroko_en/$f"
+          done
+
+          echo "=== 2. Downloading English High-Accuracy Phrase Model (moonshine_en) ==="
+          curl -fL --retry 3 -o "$WORK_DIR/moonshine_en.tar.bz2" \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-base-en-quantized-2026-02-27.tar.bz2"
+          mkdir -p "$WORK_DIR/moonshine_en"
+          tar -xjf "$WORK_DIR/moonshine_en.tar.bz2" -C "$WORK_DIR/moonshine_en"
+          for f in encoder_model.ort decoder_model_merged.ort tokens.txt; do
+            SRC="$(find "$WORK_DIR/moonshine_en" -type f -name "$f" | head -n 1)"
+            test -n "$SRC" && test -s "$SRC"
+            cp "$SRC" "$ASSETS_ROOT/moonshine_en/$f"
+          done
+
+          echo "=== 3. Downloading Silero VAD (_vad/silero_vad.onnx) ==="
+          curl -fL --retry 3 -o "$ASSETS_ROOT/_vad/silero_vad.onnx" \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+          test -s "$ASSETS_ROOT/_vad/silero_vad.onnx"
+
+          echo "=== 4. Downloading GTCRN Speech Denoiser (_denoiser/gtcrn_simple.onnx) ==="
+          curl -fL --retry 3 -o "$ASSETS_ROOT/_denoiser/gtcrn_simple.onnx" \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx"
+          test -s "$ASSETS_ROOT/_denoiser/gtcrn_simple.onnx"
+
+          rm -rf "$WORK_DIR"
+          echo "=== Bundled model assets ready ==="
+          du -sh "$ASSETS_ROOT"/*
+
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 

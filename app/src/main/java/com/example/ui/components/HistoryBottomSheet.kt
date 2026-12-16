@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ClearAll
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.History
@@ -54,12 +53,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.data.TranscriptEntity
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -92,15 +90,15 @@ fun HistoryBottomSheet(
     if (confirmClearAll) {
         AlertDialog(
             onDismissRequest = { confirmClearAll = false },
-            title = { Text("Delete all history?") },
-            text = { Text("Every saved line is deleted from this phone. This can't be undone.") },
+            title = { Text("清空全部字幕记录？") },
+            text = { Text("将删除本机保存的所有历史字幕记录，且无法恢复。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmClearAll = false
                     onClearAll()
-                }) { Text("Delete all", color = MaterialTheme.colorScheme.error) }
+                }) { Text("全部清空", color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { confirmClearAll = false }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { confirmClearAll = false }) { Text("取消") } }
         )
     }
 
@@ -127,7 +125,7 @@ fun HistoryBottomSheet(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Transcript History (${transcripts.size})",
+                        text = "字幕历史记录（${transcripts.size}）",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -147,7 +145,7 @@ fun HistoryBottomSheet(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Clear", style = MaterialTheme.typography.labelSmall)
+                        Text("清空", style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
@@ -163,12 +161,12 @@ fun HistoryBottomSheet(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = "No saved transcripts yet",
+                        text = "暂无历史字幕记录",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "Start audio capture to record live translations",
+                        text = "开启实时字幕后，识别完成的英中双语句子会自动保存在这里",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                     )
@@ -199,7 +197,7 @@ fun HistoryBottomSheet(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "${item.sourceLanguage.uppercase()} → ${item.targetLanguage.uppercase()} • ${dateFormat.format(Date(item.timestamp))}",
+                                        text = "英 → 简中 · ${dateFormat.format(Date(item.timestamp))}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary,
                                         fontWeight = FontWeight.SemiBold
@@ -208,16 +206,16 @@ fun HistoryBottomSheet(
                                     Row {
                                         IconButton(
                                             onClick = {
-                                                val text = "${item.originalText}\n${item.translatedText}"
+                                                val text = if (item.translatedText.isNotBlank()) "${item.originalText}\n${item.translatedText}" else item.originalText
                                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                                clipboard?.setPrimaryClip(ClipData.newPlainText("Transcript", text))
-                                                Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                                                clipboard?.setPrimaryClip(ClipData.newPlainText("双语字幕", text))
+                                                Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
                                             },
                                             modifier = Modifier.size(32.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.ContentCopy,
-                                                contentDescription = "Copy",
+                                                contentDescription = "复制",
                                                 modifier = Modifier.size(16.dp),
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -228,8 +226,8 @@ fun HistoryBottomSheet(
                                                 onDeleteItem(item)
                                                 coroutineScope.launch {
                                                     val result = snackbarHostState.showSnackbar(
-                                                        message = "Line deleted",
-                                                        actionLabel = "Undo",
+                                                        message = "已删除该条记录",
+                                                        actionLabel = "撤销",
                                                         duration = SnackbarDuration.Long
                                                     )
                                                     if (result == SnackbarResult.ActionPerformed) {
@@ -242,7 +240,7 @@ fun HistoryBottomSheet(
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Delete,
-                                                contentDescription = "Delete",
+                                                contentDescription = "删除",
                                                 modifier = Modifier.size(16.dp),
                                                 tint = MaterialTheme.colorScheme.error
                                             )
@@ -253,16 +251,18 @@ fun HistoryBottomSheet(
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
                                     text = item.originalText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = item.translatedText,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
+                                if (item.translatedText.isNotBlank()) {
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(
+                                        text = item.translatedText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }

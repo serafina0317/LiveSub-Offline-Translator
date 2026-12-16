@@ -129,6 +129,8 @@ data class OverlaySettings(
     val isAccuracyMode: Boolean = false,
     // Built-in speech denoiser toggle (true = Normal/Strong, false = Off)
     val isNoiseReductionEnabled: Boolean = true,
+    // Selected free translation engine
+    val translationEngine: com.example.translate.TranslationEngineType = com.example.translate.TranslationEngineType.BING_CN,
     // Roll-up style: how many past subtitles are kept to scroll back to (upper limit)
     val rollUpHistory: Int = DEFAULT_ROLL_UP_HISTORY,
     val alignment: SubtitleAlignment = SubtitleAlignment.AUTO

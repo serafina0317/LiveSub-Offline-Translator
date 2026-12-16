@@ -82,6 +82,14 @@ sealed class ModelDownloadState {
     data class Error(val errorMsg: String) : ModelDownloadState()
 }
 
+/** First-launch extraction progress for offline models bundled inside APK assets. */
+sealed class BundledModelState {
+    object Idle : BundledModelState()
+    data class Extracting(val progress: Float, val message: String) : BundledModelState()
+    object Ready : BundledModelState()
+    data class Error(val message: String) : BundledModelState()
+}
+
 sealed class DownloadState {
     object Idle : DownloadState()
     data class Downloading(
@@ -390,9 +398,10 @@ class ModelManager(private val context: Context) {
         // Official sherpa-onnx model release (GitHub)
         const val RELEASE_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models"
 
-        // Default selection on a fresh install: English-specialized streaming Zipformer
+        // Default selection on a fresh install: bundled English-specialized models
         const val DEFAULT_MODEL_ID = "kroko_en"
-        const val DEFAULT_ACCURATE_MODEL_ID = "sensevoice"
+        const val DEFAULT_ACCURATE_MODEL_ID = "moonshine_en"
+        const val BUNDLED_ASSETS_DIR = "bundled_models"
 
         // Whisper can be locked to any language code it knows; this marker means "any"
         val WHISPER_ANY_LANGUAGE = listOf("*")
@@ -509,6 +518,10 @@ class ModelManager(private val context: Context) {
     private val _hasScannedModels = MutableStateFlow(false)
     val hasScannedModels: StateFlow<Boolean> = _hasScannedModels.asStateFlow()
 
+    // Progress of extracting bundled offline models from APK assets on first launch
+    private val _bundledInitState = MutableStateFlow<BundledModelState>(BundledModelState.Idle)
+    val bundledInitState: StateFlow<BundledModelState> = _bundledInitState.asStateFlow()
+
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     private val _availableStorageMb = MutableStateFlow(0L)
@@ -526,6 +539,7 @@ class ModelManager(private val context: Context) {
         scope.launch {
             migrateLegacyFlatInstall()
             cleanupOrphanedTempFiles()
+            extractBundledAssetsIfNeeded()
             val damagedModel = modelThatCrashedAtStart
             val ready = refreshReadyModels()
             // Free space taken by files of earlier installs that are never loaded
@@ -536,6 +550,82 @@ class ModelManager(private val context: Context) {
                 _downloadState.value = ModelDownloadState.Error(damagedModelMessage(damagedModel))
             }
             _hasScannedModels.value = true
+        }
+    }
+
+    /**
+     * Releases bundled offline English ASR models, Silero VAD, and GTCRN denoiser from APK assets
+     * into app internal storage on first launch so the app works immediately without internet.
+     */
+    private fun extractBundledAssetsIfNeeded() {
+        try {
+            val assetManager = context.assets
+            val subdirs = assetManager.list(BUNDLED_ASSETS_DIR)?.filter { it.isNotBlank() }.orEmpty()
+            if (subdirs.isEmpty()) {
+                _bundledInitState.value = BundledModelState.Ready
+                return
+            }
+
+            data class AssetCopyTask(val assetPath: String, val targetFile: File, val groupLabel: String)
+            val pending = mutableListOf<AssetCopyTask>()
+            val modelsRoot = getModelsDirectory()
+
+            for (subdir in subdirs) {
+                val files = assetManager.list("$BUNDLED_ASSETS_DIR/$subdir")?.filter { it.isNotBlank() }.orEmpty()
+                val label = when (subdir) {
+                    "kroko_en" -> "英文流式识别模型"
+                    "moonshine_en" -> "英文高精短句模型"
+                    VAD_DIR -> "语音端点检测模型"
+                    DENOISER_DIR -> "人声降噪模型"
+                    else -> subdir
+                }
+                for (fileName in files) {
+                    val target = File(File(modelsRoot, subdir), fileName)
+                    if (!target.exists() || target.length() < 10L) {
+                        pending.add(AssetCopyTask("$BUNDLED_ASSETS_DIR/$subdir/$fileName", target, label))
+                    }
+                }
+            }
+
+            if (pending.isEmpty()) {
+                _bundledInitState.value = BundledModelState.Ready
+                return
+            }
+
+            Log.i(TAG, "Extracting ${pending.size} bundled model file(s) from APK assets...")
+            val buffer = ByteArray(64 * 1024)
+            pending.forEachIndexed { index, task ->
+                val stepProgress = index.toFloat() / pending.size.toFloat()
+                _bundledInitState.value = BundledModelState.Extracting(
+                    progress = stepProgress,
+                    message = "正在初始化${task.groupLabel}（${index + 1}/${pending.size}）…"
+                )
+                task.targetFile.parentFile?.mkdirs()
+                val temp = File(task.targetFile.parentFile, "${task.targetFile.name}$STAGING_SUFFIX")
+                try {
+                    assetManager.open(task.assetPath).use { input ->
+                        BufferedOutputStream(FileOutputStream(temp), buffer.size).use { output ->
+                            var read: Int
+                            while (input.read(buffer).also { read = it } != -1) {
+                                output.write(buffer, 0, read)
+                            }
+                            output.flush()
+                        }
+                    }
+                    if (task.targetFile.exists()) task.targetFile.delete()
+                    if (!temp.renameTo(task.targetFile)) {
+                        throw IOException("无法写入内置模型文件：${task.targetFile.name}")
+                    }
+                } finally {
+                    if (temp.exists()) temp.delete()
+                }
+            }
+            _bundledInitState.value = BundledModelState.Extracting(1f, "内置模型初始化完成")
+            _bundledInitState.value = BundledModelState.Ready
+            Log.i(TAG, "All bundled offline models extracted successfully.")
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed extracting bundled models from assets", e)
+            _bundledInitState.value = BundledModelState.Error("内置模型初始化失败：${e.localizedMessage ?: e.javaClass.simpleName}")
         }
     }
 

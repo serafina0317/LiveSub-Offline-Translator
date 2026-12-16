@@ -125,14 +125,29 @@ class LocalTranslatorEngine(private val context: Context) {
 
     private val languagePrefs = context.getSharedPreferences(LANGUAGE_PREFS, Context.MODE_PRIVATE)
 
-    private val _sourceLanguage = MutableStateFlow(savedLanguage(KEY_SOURCE_LANGUAGE, availableLanguages) ?: availableLanguages[0]) // Auto-Detect by default
+    private val _sourceLanguage = MutableStateFlow(
+        availableLanguages.first { it.code == TranslateLanguage.ENGLISH }
+    )
     val sourceLanguage: StateFlow<SupportedLanguage> = _sourceLanguage.asStateFlow()
 
     private val _targetLanguage = MutableStateFlow(
-        savedLanguage(KEY_TARGET_LANGUAGE, targetAvailableLanguages)
-            ?: targetAvailableLanguages.first { it.code == TranslateLanguage.ENGLISH }
+        targetAvailableLanguages.first { it.code == TranslateLanguage.CHINESE }
     )
     val targetLanguage: StateFlow<SupportedLanguage> = _targetLanguage.asStateFlow()
+
+    // Decoupled free translation engines (zero API key)
+    private val bingCnEngine: TranslationEngine = BingCnTranslationEngine()
+    private val googleOnlineEngine: TranslationEngine = GoogleOnlineTranslationEngine()
+
+    private val _translationEngineType = MutableStateFlow(TranslationEngineType.BING_CN)
+    val translationEngineType: StateFlow<TranslationEngineType> = _translationEngineType.asStateFlow()
+
+    fun setTranslationEngine(type: TranslationEngineType) {
+        if (_translationEngineType.value != type) {
+            _translationEngineType.value = type
+            scope.launch { checkAndPrepareTranslator() }
+        }
+    }
 
     // Lightweight state flag indicating if any required language model is currently missing on disk
     private val _isModelMissing = MutableStateFlow(false)
@@ -309,33 +324,30 @@ class LocalTranslatorEngine(private val context: Context) {
      */
     suspend fun checkAndPrepareTranslator() = withContext(Dispatchers.IO) {
         try {
-            val srcLang = _sourceLanguage.value
-            val tgtLang = _targetLanguage.value
-
             refreshDownloadedLanguages()
-
-            if (srcLang.isAutoDetect) {
-                val tgtDownloaded = isModelDownloadedOnDisk(tgtLang.code)
-                val needsPivot = tgtLang.code != TranslateLanguage.ENGLISH
-                val englishDownloaded = if (needsPivot) isModelDownloadedOnDisk(TranslateLanguage.ENGLISH) else true
-
-                _isModelMissing.value = !(tgtDownloaded && englishDownloaded)
-            } else if (srcLang.code == tgtLang.code) {
-                // Live captions in the spoken language: no pack is needed
-                _isModelMissing.value = false
-            } else {
-                val srcDownloaded = isModelDownloadedOnDisk(srcLang.code)
-                val tgtDownloaded = isModelDownloadedOnDisk(tgtLang.code)
-                val needsPivot = srcLang.code != TranslateLanguage.ENGLISH && tgtLang.code != TranslateLanguage.ENGLISH
-                val englishDownloaded = if (needsPivot) isModelDownloadedOnDisk(TranslateLanguage.ENGLISH) else true
-
-                _isModelMissing.value = !(srcDownloaded && tgtDownloaded && englishDownloaded)
-                if (!_isModelMissing.value) warmUpTranslator(srcLang.code, tgtLang.code)
+            val enDownloaded = isModelDownloadedOnDisk(TranslateLanguage.ENGLISH)
+            val zhDownloaded = isModelDownloadedOnDisk(TranslateLanguage.CHINESE)
+            val mlKitReady = enDownloaded && zhDownloaded
+            // Missing ML Kit packs only warn when user explicitly selects ML Kit Offline mode;
+            // default Bing CN / Google Online modes are never blocked.
+            _isModelMissing.value = (_translationEngineType.value == TranslationEngineType.ML_KIT_OFFLINE) && !mlKitReady
+            if (mlKitReady) {
+                warmUpTranslator(TranslateLanguage.ENGLISH, TranslateLanguage.CHINESE)
             }
         } catch (e: Exception) {
-            val error = "Language model check error: ${e.localizedMessage}"
-            Log.e(TAG, error, e)
-            NotificationHelper.showErrorNotification(context, "Translation Engine Error", error)
+            Log.e(TAG, "Language model check error: ${e.localizedMessage}", e)
+        }
+    }
+
+    /** Downloads both English and Chinese ML Kit offline packs with one tap. */
+    fun downloadChineseOfflinePacks() {
+        scope.launch {
+            if (!isModelDownloadedOnDisk(TranslateLanguage.ENGLISH)) {
+                downloadSingleLanguagePack(TranslateLanguage.ENGLISH)
+            }
+            if (!isModelDownloadedOnDisk(TranslateLanguage.CHINESE)) {
+                downloadSingleLanguagePack(TranslateLanguage.CHINESE)
+            }
         }
     }
 
@@ -550,81 +562,78 @@ class LocalTranslatorEngine(private val context: Context) {
         return getRequiredLanguageCodes(srcCode, tgtCode).all { it in downloaded }
     }
 
-    private suspend fun processTranslation(request: TranslationRequest): TranslationResult {
-        val text = request.text
-        val srcLang = _sourceLanguage.value
-        val tgtCode = _targetLanguage.value.code
-
-        fun result(translated: String, status: TranslationStatus, srcCode: String, detectedName: String?) =
-            TranslationResult(
-                originalText = text,
-                translatedText = translated,
-                sourceLangCode = srcCode,
-                targetLangCode = tgtCode,
-                detectedSourceLanguage = detectedName,
-                isFinal = request.isFinal,
-                utteranceId = request.utteranceId,
-                status = status
-            )
-
-        val heardCode = request.languageHint?.let { TranslateLanguage.fromLanguageTag(it) }
-        val detectedCode = when {
-            !srcLang.isAutoDetect -> srcLang.code
-            // The speech model heard the language from the sound: trust it over a guess from
-            // the text, unless the letters plainly say otherwise. Whisper can label a short,
-            // noisy piece of Korean "en"; trusting that made the line "already English" and
-            // showed it untranslated.
-            heardCode != null -> {
-                val checked = WritingSystem.checkHeardLanguage(heardCode, text)
-                    ?.let { TranslateLanguage.fromLanguageTag(it) }
-                if (checked != null) {
-                    if (checked != heardCode) Log.d(TAG, "Heard $heardCode, but the text is written in $checked: \"$text\"")
-                    checked.also {
-                        if (it == _targetLanguage.value.code || it in _downloadedLanguages.value) languageDetectionGate.remember(it)
-                    }
-                } else {
-                    // Written in another shared script (Latin text heard as Korean): let the
-                    // text language detector decide
-                    detectSourceLanguage(text)
-                }
-            }
-            else -> detectSourceLanguage(text)
-        }
-        if (detectedCode == null) {
-            return result("Detecting language…", TranslationStatus.LANGUAGE_UNKNOWN, "auto", null)
-        }
-        _lastDetectedLanguage.value = detectedCode
-
-        val detectedName = languageName(detectedCode)
-        val srcCodeForEmission = if (srcLang.isAutoDetect) "auto ($detectedCode)" else detectedCode
-
-        if (detectedCode == tgtCode) {
-            return result(text, TranslationStatus.SAME_LANGUAGE, srcCodeForEmission, detectedName)
-        }
-
-        if (!hasRequiredPacks(detectedCode, tgtCode)) {
-            _isModelMissing.value = true
-            val message = "Language pack not downloaded ($detectedName → ${languageName(tgtCode)})"
-            return result(message, TranslationStatus.PACK_MISSING, srcCodeForEmission, detectedName)
-        }
-
-        _isModelMissing.value = false
-        val key = "${detectedCode}_$tgtCode"
-        val translator = synchronized(cacheLock) { translatorCache[key] } ?: getOrCreateTranslator(detectedCode, tgtCode)
-
-        val (translated, status) = translateWithFallback(
+    private suspend fun translateWithMlKit(text: String, srcCode: String, tgtCode: String): String? {
+        if (!hasRequiredPacks(srcCode, tgtCode)) return null
+        val key = "${srcCode}_$tgtCode"
+        val translator = synchronized(cacheLock) { translatorCache[key] } ?: getOrCreateTranslator(srcCode, tgtCode)
+        val (translated, _) = translateWithFallback(
             timeoutMs = TRANSLATE_TIMEOUT_MS,
             translate = {
                 translator?.translate(text)?.await() ?: throw IllegalStateException("No translator for $key")
             },
             fallback = {
-                fallbackOfflineTranslate(text, detectedCode, tgtCode).takeIf { it != text }
+                fallbackOfflineTranslate(text, srcCode, tgtCode).takeIf { it != text }
             }
         )
-        if (status != TranslationStatus.TRANSLATED) {
-            Log.w(TAG, "ML Kit translation failed or timed out (limit ${TRANSLATE_TIMEOUT_MS}ms, $key); status=$status")
+        return translated
+    }
+
+    private suspend fun processTranslation(request: TranslationRequest): TranslationResult {
+        val text = request.text
+        // Dedicated English -> Simplified Chinese video subtitle pipeline
+        val srcCode = TranslateLanguage.ENGLISH
+        val tgtCode = TranslateLanguage.CHINESE
+
+        fun result(translated: String, status: TranslationStatus) =
+            TranslationResult(
+                originalText = text,
+                translatedText = translated,
+                sourceLangCode = srcCode,
+                targetLangCode = tgtCode,
+                detectedSourceLanguage = "英语",
+                isFinal = request.isFinal,
+                utteranceId = request.utteranceId,
+                status = status
+            )
+
+        _lastDetectedLanguage.value = srcCode
+
+        return when (_translationEngineType.value) {
+            TranslationEngineType.BING_CN -> {
+                _isModelMissing.value = false
+                val bingResult = bingCnEngine.translate(text, srcCode, tgtCode)
+                if (bingResult != null) {
+                    result(bingResult, TranslationStatus.TRANSLATED)
+                } else {
+                    // Silent fallback to local ML Kit offline pack if downloaded; otherwise show English cleanly
+                    val mlFallback = translateWithMlKit(text, srcCode, tgtCode)
+                    result(mlFallback.orEmpty(), TranslationStatus.TRANSLATED)
+                }
+            }
+
+            TranslationEngineType.GOOGLE_ONLINE -> {
+                _isModelMissing.value = false
+                val googleResult = googleOnlineEngine.translate(text, srcCode, tgtCode)
+                if (googleResult != null) {
+                    result(googleResult, TranslationStatus.TRANSLATED)
+                } else {
+                    val mlFallback = translateWithMlKit(text, srcCode, tgtCode)
+                    result(mlFallback.orEmpty(), TranslationStatus.TRANSLATED)
+                }
+            }
+
+            TranslationEngineType.ML_KIT_OFFLINE -> {
+                if (!hasRequiredPacks(srcCode, tgtCode)) {
+                    _isModelMissing.value = true
+                    // Still allow English subtitles to display cleanly without freezing or popping errors
+                    result("", TranslationStatus.TRANSLATED)
+                } else {
+                    _isModelMissing.value = false
+                    val mlResult = translateWithMlKit(text, srcCode, tgtCode)
+                    result(mlResult.orEmpty(), TranslationStatus.TRANSLATED)
+                }
+            }
         }
-        return result(translated ?: "Translation unavailable", status, srcCodeForEmission, detectedName)
     }
 
     /**

@@ -16,6 +16,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.app.ServiceCompat
 import com.example.audio.AudioUtils
 import com.example.audio.NoiseReducer
 import com.example.audio.NoiseReduction
@@ -249,7 +250,6 @@ class AudioCaptureService : Service() {
                     if (result.isFinal &&
                         result.status.isTranslation &&
                         SpeechValidator.isGenuineSpeech(result.originalText) &&
-                        SpeechValidator.isGenuineSpeech(result.translatedText) &&
                         speechEngine.isConfirmedAsrEvent(result.originalText)
                     ) {
                         try {
@@ -305,6 +305,9 @@ class AudioCaptureService : Service() {
                 speechEngine.isAntiFreezeWatchdogEnabled = settings.isAntiFreezeWatchdogEnabled
 
                 translatorEngine.confidenceThreshold = settings.languageIdConfidence
+                translatorEngine.setTranslationEngine(
+                    com.example.translate.TranslationEngineType.fromCode(settings.translationEngine)
+                )
             }
         }
     }
@@ -325,8 +328,12 @@ class AudioCaptureService : Service() {
             }
 
             ACTION_START_INTERNAL_CAPTURE -> {
-                // Android 14 requirement: Promote to foreground service of type MEDIA_PROJECTION FIRST
-                startForegroundWithMediaProjection()
+                // Android 14+ requirement: Promote to foreground service of type MEDIA_PROJECTION
+                // strictly BEFORE calling MediaProjectionManager.getMediaProjection().
+                if (!startForegroundWithMediaProjection()) {
+                    stopCapture()
+                    return START_NOT_STICKY
+                }
                 if (isCapturing) {
                     Log.w(TAG, "Start ignored: a capture is already running")
                     return START_STICKY
@@ -343,57 +350,63 @@ class AudioCaptureService : Service() {
                 }
 
                 if (resultData == null) {
-                    Log.e(TAG, "Invalid MediaProjection extras in intent")
-                    NotificationHelper.showErrorNotification(
-                        this,
-                        "Capture Permission Error",
-                        "Missing MediaProjection token to capture internal audio."
-                    )
+                    val msg = "系统内录启动失败：Intent 中缺少 MediaProjection 授权数据（resultCode=$resultCode，data=空）。"
+                    Log.e(TAG, msg)
+                    _serviceErrorMessage.value = msg
+                    NotificationHelper.showErrorNotification(this, "内录权限异常", msg)
                     stopCapture()
                     return START_NOT_STICKY
                 }
 
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                    NotificationHelper.showErrorNotification(
-                        this,
-                        "Unsupported Android Version",
-                        "Internal audio playback capture requires Android 10 (API 29) or higher."
-                    )
+                    val msg = "系统版本过低：手机内录需要 Android 10 (API 29) 及以上系统。"
+                    _serviceErrorMessage.value = msg
+                    NotificationHelper.showErrorNotification(this, "系统版本不支持", msg)
                     stopCapture()
                     return START_NOT_STICKY
                 }
 
                 val projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
                 if (projectionManager == null) {
-                    Log.e(TAG, "MediaProjectionManager not available")
-                    NotificationHelper.showErrorNotification(this, "Capture Error", "MediaProjection service not available.")
+                    val msg = "系统内录启动失败：无法获取系统 MediaProjectionManager 服务。"
+                    Log.e(TAG, msg)
+                    _serviceErrorMessage.value = msg
+                    NotificationHelper.showErrorNotification(this, "内录服务不可用", msg)
                     stopCapture()
                     return START_NOT_STICKY
                 }
 
+                var projectionError: Throwable? = null
                 val projection = try {
                     projectionManager.getMediaProjection(resultCode, resultData)
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to get MediaProjection token: ${e.message}", e)
+                } catch (e: Throwable) {
+                    projectionError = e
+                    Log.e(TAG, "Failed to get MediaProjection token: ${e.javaClass.simpleName}: ${e.message}", e)
                     null
                 }
 
                 if (projection == null) {
-                    Log.e(TAG, "MediaProjection token denied or null")
-                    NotificationHelper.showErrorNotification(this, "Capture Denied", "System denied access to screen/audio capture.")
+                    val detail = projectionError?.let {
+                        "${it.javaClass.simpleName}：${it.localizedMessage ?: "无详细信息"}"
+                    } ?: "系统返回了空的 MediaProjection（resultCode=$resultCode）"
+                    val msg = "获取系统内录令牌失败（$detail）。请确认已允许通知权限并重试。"
+                    Log.e(TAG, msg)
+                    _serviceErrorMessage.value = msg
+                    NotificationHelper.showErrorNotification(this, "内录启动失败", msg)
                     stopCapture()
                     return START_NOT_STICKY
                 }
 
                 mediaProjection = projection
-
+                _serviceErrorMessage.value = null
                 startInternalPlaybackCaptureWithProjection(projection)
             }
 
             ACTION_START_MIC_CAPTURE -> {
-                // BUG 6 FIX: Use FOREGROUND_SERVICE_TYPE_MICROPHONE for mic capture,
-                // NOT FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION (throws SecurityException on Android 14+)
-                startForegroundForMic()
+                if (!startForegroundForMic()) {
+                    stopCapture()
+                    return START_NOT_STICKY
+                }
                 if (isCapturing) {
                     Log.w(TAG, "Start ignored: a capture is already running")
                     return START_STICKY
@@ -405,42 +418,56 @@ class AudioCaptureService : Service() {
         return START_STICKY
     }
 
-    private fun startForegroundWithMediaProjection() {
-        val notification = NotificationHelper.buildCaptureNotification(this)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
+    private fun startForegroundWithMediaProjection(): Boolean {
+        return try {
+            val notification = NotificationHelper.buildCaptureNotification(this)
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            } else {
+                0
+            }
+            ServiceCompat.startForeground(
+                this,
                 NotificationHelper.NOTIFICATION_CAPTURE_ID,
                 notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                fgsType
             )
-        } else {
-            startForeground(NotificationHelper.NOTIFICATION_CAPTURE_ID, notification)
+            _isServiceRunning.value = true
+            acquireWakeLock()
+            true
+        } catch (t: Throwable) {
+            val msg = "启动内录前台服务失败（${t.javaClass.simpleName}）：${t.localizedMessage ?: "请检查通知与后台保活权限"}"
+            Log.e(TAG, msg, t)
+            _serviceErrorMessage.value = msg
+            NotificationHelper.showErrorNotification(this, "前台服务启动失败", msg)
+            false
         }
-        _isServiceRunning.value = true
-
-        // Requirement 2: Acquire PARTIAL_WAKE_LOCK to prevent battery optimizer from killing ASR during gaming/video sessions
-        acquireWakeLock()
     }
 
-    /**
-     * BUG 6 FIX: Mic capture must declare FOREGROUND_SERVICE_TYPE_MICROPHONE, NOT
-     * FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION. Android 14+ enforces strict type matching
-     * and throws SecurityException when the declared type doesn't match actual usage.
-     */
-    private fun startForegroundForMic() {
-        val notification = NotificationHelper.buildCaptureNotification(this)
-        // The microphone type exists from Android 11; Android 10 needs no type for the mic
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            startForeground(
+    private fun startForegroundForMic(): Boolean {
+        return try {
+            val notification = NotificationHelper.buildCaptureNotification(this)
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                0
+            }
+            ServiceCompat.startForeground(
+                this,
                 NotificationHelper.NOTIFICATION_CAPTURE_ID,
                 notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                fgsType
             )
-        } else {
-            startForeground(NotificationHelper.NOTIFICATION_CAPTURE_ID, notification)
+            _isServiceRunning.value = true
+            acquireWakeLock()
+            true
+        } catch (t: Throwable) {
+            val msg = "启动麦克风前台服务失败（${t.javaClass.simpleName}）：${t.localizedMessage ?: "请检查麦克风与通知权限"}"
+            Log.e(TAG, msg, t)
+            _serviceErrorMessage.value = msg
+            NotificationHelper.showErrorNotification(this, "前台服务启动失败", msg)
+            false
         }
-        _isServiceRunning.value = true
-        acquireWakeLock()
     }
 
     private fun acquireWakeLock() {
@@ -542,13 +569,11 @@ class AudioCaptureService : Service() {
             }
 
             if (selectedRecord == null || selectedRecord.state != AudioRecord.STATE_INITIALIZED) {
-                Log.e(TAG, "Failed to initialize AudioRecord with playback capture config")
-                NotificationHelper.showErrorNotification(
-                    this,
-                    "Audio Capture Blocked",
-                    "Could not initialize internal audio capture. Target app may have FLAG_SECURE or disallow playback capture."
-                )
-                stopSelf()
+                val msg = "初始化系统内录 AudioRecord 失败：目标视频应用可能禁止了音频内录，或设备音频通道被占用。"
+                Log.e(TAG, msg)
+                _serviceErrorMessage.value = msg
+                NotificationHelper.showErrorNotification(this, "无法采集系统音频", msg)
+                stopCapture()
                 return
             }
 
@@ -556,21 +581,17 @@ class AudioCaptureService : Service() {
             startAudioReadingLoop(selectedRecord, selectedRate, isStereo = true)
 
         } catch (e: SecurityException) {
-            Log.e(TAG, "SecurityException starting MediaProjection", e)
-            NotificationHelper.showErrorNotification(
-                this,
-                "Security Restriction",
-                "MediaProjection was rejected by the system: ${e.localizedMessage}"
-            )
-            stopSelf()
+            val msg = "系统内录被系统安全策略拦截（SecurityException）：${e.localizedMessage ?: "无详细信息"}"
+            Log.e(TAG, msg, e)
+            _serviceErrorMessage.value = msg
+            NotificationHelper.showErrorNotification(this, "内录安全限制", msg)
+            stopCapture()
         } catch (e: Exception) {
-            Log.e(TAG, "Exception initializing internal capture", e)
-            NotificationHelper.showErrorNotification(
-                this,
-                "Internal Capture Error",
-                "Failed to capture internal audio: ${e.localizedMessage}"
-            )
-            stopSelf()
+            val msg = "初始化系统内录异常（${e.javaClass.simpleName}）：${e.localizedMessage ?: "无详细信息"}"
+            Log.e(TAG, msg, e)
+            _serviceErrorMessage.value = msg
+            NotificationHelper.showErrorNotification(this, "内录启动异常", msg)
+            stopCapture()
         }
     }
 
@@ -666,6 +687,9 @@ class AudioCaptureService : Service() {
                 speechEngine.filterNoiseText = settings.isNoiseTextFilterEnabled
                 speechEngine.isAntiFreezeWatchdogEnabled = settings.isAntiFreezeWatchdogEnabled
                 translatorEngine.confidenceThreshold = settings.languageIdConfidence
+                translatorEngine.setTranslationEngine(
+                    com.example.translate.TranslationEngineType.fromCode(settings.translationEngine)
+                )
             } catch (e: Exception) {
                 Log.w(TAG, "Could not read settings before engine start: ${e.message}")
             }

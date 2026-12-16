@@ -2,7 +2,6 @@ package com.example.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,11 +26,13 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -39,16 +40,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,6 +62,7 @@ import com.example.asr.AsrModelConfig
 import com.example.asr.ModelDownloadState
 import com.example.asr.RecognitionMode
 import com.example.translate.SupportedLanguage
+import com.google.mlkit.nl.translate.TranslateLanguage
 
 private class DeleteRequest(val title: String, val message: String, val onConfirm: () -> Unit)
 
@@ -82,20 +80,18 @@ fun ModelManagementScreen(
     val lastDownloadId by viewModel.lastAsrDownloadId.collectAsStateWithLifecycle()
     val availableStorageMb by viewModel.availableStorageMb.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val voskModels by viewModel.voskModelStore.models.collectAsStateWithLifecycle()
-    val selectedVoskId by viewModel.voskModelStore.selectedId.collectAsStateWithLifecycle()
-    val voskImporting by viewModel.voskModelStore.importing.collectAsStateWithLifecycle()
-    val voskImportError by viewModel.voskModelStore.error.collectAsStateWithLifecycle()
-    val voskZipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            val fileName = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-            viewModel.importVoskModel(uri, fileName)
-        }
-    }
     val isCapturing by viewModel.isCapturing.collectAsStateWithLifecycle()
 
-    val packLanguages = viewModel.targetAvailableLanguages
+    // Focus on English ASR models (bundled Kroko streaming + Moonshine accuracy + optional Parakeet English)
+    val englishAsrModels = remember(viewModel.availableAsrModels) {
+        viewModel.availableAsrModels.filter { it.languageCode == "en" }
+    }
+    // Focus on English + Chinese ML Kit offline translation packs
+    val packLanguages = remember(viewModel.targetAvailableLanguages) {
+        viewModel.targetAvailableLanguages.filter {
+            it.code == TranslateLanguage.ENGLISH || it.code == TranslateLanguage.CHINESE
+        }
+    }
     val downloadedLanguages by viewModel.downloadedLanguages.collectAsStateWithLifecycle()
     val downloadingPacks by viewModel.downloadingPacks.collectAsStateWithLifecycle()
     var pendingDelete by remember { mutableStateOf<DeleteRequest?>(null) }
@@ -109,9 +105,9 @@ fun ModelManagementScreen(
                 TextButton(onClick = {
                     pendingDelete = null
                     request.onConfirm()
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } }
         )
     }
 
@@ -130,101 +126,80 @@ fun ModelManagementScreen(
         item {
             SectionHeader(
                 icon = Icons.Default.Mic,
-                title = "Speech recognition",
-                subtitle = "The app transcribes with one model at a time: the one marked In use. " +
-                    "Each latency keeps its own model. Downloading a model doesn't switch to it."
+                title = "离线英文语音识别模型",
+                subtitle = "安装包已内置流式英文模型（Kroko）与高精英文短句模型（Moonshine），首次启动自动释放，免翻墙开箱即用。"
             )
         }
 
-        // Both kinds are listed; using a model of the other kind also switches the latency
         listOf(
-            RecognitionMode.SPEED to "Instant (live words)",
-            RecognitionMode.ACCURACY to "About 1 second (whole phrases, most accurate)"
+            RecognitionMode.SPEED to "流式同步优先（边说边逐词显示）",
+            RecognitionMode.ACCURACY to "高精短句优先（整句识别、标点更准）"
         ).forEach { (groupMode, groupTitle) ->
-        item(key = "group_${groupMode.name}") {
-            Column(modifier = Modifier.padding(top = 6.dp, start = 4.dp)) {
-                Text(
-                    text = groupTitle + if (groupMode == mode) "  ·  your latency" else "",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (groupMode == mode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (groupMode != mode) {
+            item(key = "group_${groupMode.name}") {
+                Column(modifier = Modifier.padding(top = 6.dp, start = 4.dp)) {
                     Text(
-                        text = "Using one of these also switches Preferred latency to ${latencyLabel(groupMode)}.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = groupTitle + if (groupMode == mode) "  ·  当前模式" else "",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (groupMode == mode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
-        }
-        items(viewModel.availableAsrModels.filter { it.mode == groupMode }, key = { it.id }) { model ->
-            val isDownloadingThis = activeDownloadId == model.id
-            val isInstalled = model.id in readyModelIds
-            val isChosenForItsLatency = chosenModelIds[model.mode] == model.id
-            // A download error belongs to the model that was being downloaded
-            val errorModelId = lastDownloadId ?: selectedAsrModel.id
-            SpeechModelCard(
-                model = model,
-                isInUse = selectedVoskId == null && isInstalled && model.mode == mode && model.id == selectedAsrModel.id,
-                pickedForOtherLatency = if (isInstalled && isChosenForItsLatency && model.mode != mode) latencyLabel(model.mode) else null,
-                switchesLatencyTo = if (model.mode != mode) latencyLabel(model.mode) else null,
-                isInstalled = isInstalled,
-                downloadState = if (isDownloadingThis) downloadState else null,
-                errorMessage = (downloadState as? ModelDownloadState.Error)?.errorMsg
-                    ?.takeIf { model.id == errorModelId && !isDownloadingThis },
-                isDownloadingThis = isDownloadingThis,
-                anotherDownloadRunning = activeDownloadId != null && !isDownloadingThis,
-                onSelect = {
-                    viewModel.selectAsrModel(model)
-                    android.widget.Toast.makeText(
-                        context,
-                        if (isCapturing) "${model.name} · ${latencyLabel(model.mode)} will be used the next time you press Start"
-                        else "Now transcribing with ${model.name} · ${latencyLabel(model.mode)}",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                },
-                onDownload = { viewModel.downloadAsrModel(model) },
-                onDelete = {
-                    pendingDelete = DeleteRequest(
-                        title = "Delete ${model.name}?",
-                        message = "It is removed from this phone. To use it again you have to download it again."
-                    ) { viewModel.deleteAsrModel(model) }
-                }
-            )
-        }
+            items(englishAsrModels.filter { it.mode == groupMode }, key = { it.id }) { model ->
+                val isDownloadingThis = activeDownloadId == model.id
+                val isInstalled = model.id in readyModelIds
+                val isChosenForItsLatency = chosenModelIds[model.mode] == model.id
+                val errorModelId = lastDownloadId ?: selectedAsrModel.id
+                SpeechModelCard(
+                    model = model,
+                    isInUse = isInstalled && model.mode == mode && model.id == selectedAsrModel.id,
+                    pickedForOtherLatency = if (isInstalled && isChosenForItsLatency && model.mode != mode) latencyLabel(model.mode) else null,
+                    switchesLatencyTo = if (model.mode != mode) latencyLabel(model.mode) else null,
+                    isInstalled = isInstalled,
+                    downloadState = if (isDownloadingThis) downloadState else null,
+                    errorMessage = (downloadState as? ModelDownloadState.Error)?.errorMsg
+                        ?.takeIf { model.id == errorModelId && !isDownloadingThis },
+                    isDownloadingThis = isDownloadingThis,
+                    anotherDownloadRunning = activeDownloadId != null && !isDownloadingThis,
+                    onSelect = {
+                        viewModel.selectAsrModel(model)
+                        android.widget.Toast.makeText(
+                            context,
+                            if (isCapturing) "已选择 ${model.name}，下次点击「开始字幕」时生效"
+                            else "已切换为 ${model.name}",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onDownload = { viewModel.downloadAsrModel(model) },
+                    onDelete = {
+                        pendingDelete = DeleteRequest(
+                            title = "删除 ${model.name}？",
+                            message = "删除后将释放本机存储空间；如需再次使用可重新下载或重装释放。"
+                        ) { viewModel.deleteAsrModel(model) }
+                    }
+                )
+            }
         }
 
         item {
-            VoskModelsCard(voskModels, selectedVoskId, voskImporting, voskImportError,
-                onImport = { voskZipPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
-                onSelect = { viewModel.selectVoskModel(it) },
-                onDelete = { id ->
-                    val name = voskModels.firstOrNull { it.id == id }?.name ?: "this Vosk model"
-                    pendingDelete = DeleteRequest(
-                        title = "Delete $name?",
-                        message = "LiveSub can't download it again. To use it later, import its ZIP file again."
-                    ) { viewModel.deleteVoskModel(id) }
-                })
-        }
-        item {
             SectionHeader(
                 icon = Icons.Default.Translate,
-                title = "Translation packs",
-                subtitle = "Google ML Kit, about 30 MB each. Download the language you listen to and the one you read."
+                title = "谷歌离线翻译包（ML Kit，可选）",
+                subtitle = "每个约 30 MB。默认使用「国内必应翻译」免翻墙直连；下载英中离线包后可在无网络环境下自动静默兜底。"
             )
         }
 
         items(packLanguages, key = { it.code }) { lang ->
             LanguagePackRow(
                 language = lang,
+                displayNameZh = if (lang.code == TranslateLanguage.ENGLISH) "英语（English）" else "简体中文（Chinese）",
                 isDownloaded = lang.code in downloadedLanguages,
                 downloadProgress = downloadingPacks[lang.code],
                 onDownload = { viewModel.downloadSingleLanguagePack(lang.code) },
                 onDelete = {
                     pendingDelete = DeleteRequest(
-                        title = "Delete the ${lang.displayName} pack?",
-                        message = "Lines in this language can't be translated until you download it again (about 30 MB)."
+                        title = "删除离线语言包？",
+                        message = "删除后谷歌离线翻译模式将暂不可用，不影响国内必应翻译。"
                     ) { viewModel.deleteLanguageModel(lang.code) }
                 }
             )
@@ -234,11 +209,6 @@ fun ModelManagementScreen(
     }
 }
 
-/**
- * "Preferred latency": how soon subtitles appear. Instant uses a streaming model (words appear
- * while spoken); about 1 second uses a whole-phrase model (text appears when the speaker pauses,
- * with punctuation and far fewer mistakes). Shows the model used for the chosen latency.
- */
 @Composable
 fun LatencyPreference(
     mode: RecognitionMode,
@@ -249,14 +219,14 @@ fun LatencyPreference(
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
-        Text("Preferred latency", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+        Text("听写模式", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
         Spacer(modifier = Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             listOf(
-                RecognitionMode.SPEED to "Instant",
-                RecognitionMode.ACCURACY to "About 1 second"
+                RecognitionMode.SPEED to "流式同步优先",
+                RecognitionMode.ACCURACY to "高精短句优先"
             ).forEach { (option, label) ->
-                androidx.compose.material3.FilterChip(
+                FilterChip(
                     selected = mode == option,
                     onClick = { onSelect(option) },
                     label = { Text(label) },
@@ -268,9 +238,9 @@ fun LatencyPreference(
         }
         Text(
             text = if (mode == RecognitionMode.SPEED) {
-                "Words appear while they are spoken. Quickest, but mishears more."
+                "边说边逐词实时出字，停顿推入上区时自动理顺标点大小写并完成最终中文翻译。"
             } else {
-                "Text appears sentence by sentence, usually within a few seconds, with punctuation and far fewer mistakes."
+                "按短句整段识别（延迟约 1 秒），准确率与标点大小写更出色。"
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -285,43 +255,17 @@ fun LatencyPreference(
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = if (isModelInstalled) "Model: $modelName" else "Model: $modelName (not downloaded)",
+                text = if (isModelInstalled) "当前模型：$modelName（已就绪）" else "当前模型：$modelName（未就绪）",
                 style = MaterialTheme.typography.labelLarge,
                 modifier = Modifier.weight(1f)
             )
             if (!isModelInstalled && onOpenModels != null) {
-                androidx.compose.material3.TextButton(onClick = onOpenModels) { Text("Get it") }
+                TextButton(onClick = onOpenModels) { Text("去管理") }
             }
         }
     }
 }
 
-@Composable
-private fun VoskModelsCard(models: List<com.example.asr.VoskLocalModel>, selectedId: String?, isImporting: Boolean, errorMessage: String?, onImport: () -> Unit, onSelect: (String?) -> Unit, onDelete: (String) -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth().testTag("vosk_models_card"), shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text("Vosk models", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Text("Import a downloaded ZIP model from your device. Runs fully offline.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(modifier = Modifier.height(10.dp))
-            if (models.isEmpty()) Text("No local Vosk models imported yet.", style = MaterialTheme.typography.bodyMedium)
-            models.forEach { model ->
-                Row(modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(model.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                        Text(if (selectedId == model.id) "In use" else "Imported locally", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                    }
-                    if (selectedId != model.id) OutlinedButton(onClick = { onSelect(model.id) }) { Text("Use") }
-                    IconButton(onClick = { onDelete(model.id) }) { Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Vosk model", tint = MaterialTheme.colorScheme.error) }
-                }
-            }
-            if (selectedId != null) OutlinedButton(onClick = { onSelect(null) }, modifier = Modifier.fillMaxWidth()) { Text("Switch back to Sherpa-ONNX models") }
-            Button(onClick = onImport, enabled = !isImporting, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-                if (isImporting) { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp); Spacer(modifier = Modifier.width(8.dp)); Text("Importing ZIP…") } else Text("Import Vosk ZIP model")
-            }
-            if (errorMessage != null) Text(errorMessage, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
-        }
-    }
-}
 @Composable
 private fun StorageSummary(freeMb: Long) {
     val low = freeMb in 1 until 500
@@ -344,7 +288,7 @@ private fun StorageSummary(freeMb: Long) {
             )
             Spacer(modifier = Modifier.width(10.dp))
             Text(
-                text = if (freeMb > 0) "${formatMb(freeMb)} free on this device" else "Checking free space…",
+                text = if (freeMb > 0) "本机剩余可用空间：${formatMb(freeMb)}" else "正在检测存储空间…",
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (low) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
             )
@@ -382,11 +326,8 @@ private fun SectionHeader(icon: ImageVector, title: String, subtitle: String) {
 @Composable
 private fun SpeechModelCard(
     model: AsrModelConfig,
-    // The model transcribing right now
     isInUse: Boolean,
-    // Latency name when this is the model kept for the other latency, else null
     pickedForOtherLatency: String?,
-    // Latency name when using this model also switches the latency, else null
     switchesLatencyTo: String?,
     isInstalled: Boolean,
     downloadState: ModelDownloadState?,
@@ -397,25 +338,25 @@ private fun SpeechModelCard(
     onDownload: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val isActive = isInUse
+    val isBundled = model.id == "kroko_en" || model.id == "moonshine_en"
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("asr_card_${model.id}"),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            containerColor = if (isInUse) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
             else MaterialTheme.colorScheme.surface
         ),
         border = BorderStroke(
-            width = if (isActive) 1.5.dp else 1.dp,
-            color = if (isActive) MaterialTheme.colorScheme.primary
+            width = if (isInUse) 1.5.dp else 1.dp,
+            color = if (isInUse) MaterialTheme.colorScheme.primary
             else MaterialTheme.colorScheme.outlineVariant
         )
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                LanguageBadge(text = if (model.isMultilingual) "ALL" else model.languageCode.uppercase())
+                LanguageBadge(text = "EN")
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -424,57 +365,49 @@ private fun SpeechModelCard(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
-                        if (isActive) {
+                        if (isInUse) {
                             Spacer(modifier = Modifier.width(8.dp))
-                            Pill(text = "In use", container = MaterialTheme.colorScheme.primary, content = MaterialTheme.colorScheme.onPrimary)
+                            Pill(text = "使用中", container = MaterialTheme.colorScheme.primary, content = MaterialTheme.colorScheme.onPrimary)
                         } else if (pickedForOtherLatency != null) {
                             Spacer(modifier = Modifier.width(8.dp))
                             Pill(
-                                text = "Kept for $pickedForOtherLatency",
+                                text = pickedForOtherLatency,
                                 container = MaterialTheme.colorScheme.secondaryContainer,
                                 content = MaterialTheme.colorScheme.onSecondaryContainer
                             )
                         }
                     }
                     Text(
-                        text = model.languages.joinToString(" · "),
+                        text = if (isBundled) "内置离线模型 · 英语专精" else "可选扩展模型 · 英语专精",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            Text(
-                text = model.description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 8.dp)
-            )
-
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.padding(top = 8.dp)
             ) {
-                InfoChip("Download ${formatMb(model.totalSizeBytes / (1024L * 1024L))}")
-                InfoChip("~${model.memoryMb} MB memory")
-                if (model.hasPunctuation) InfoChip("Punctuation")
-                if (model.license != "Apache-2.0") InfoChip(model.license)
+                if (isBundled) InfoChip("安装包内置")
+                InfoChip("体积约 ${formatMb(model.totalSizeBytes / (1024L * 1024L))}")
+                InfoChip("内存约 ${model.memoryMb} MB")
+                if (model.hasPunctuation) InfoChip("自带标点大小写")
             }
 
-            // Status and actions
             when {
                 isDownloadingThis && downloadState is ModelDownloadState.Downloading -> {
                     ProgressBlock(
                         progress = downloadState.progress,
-                        left = "${downloadState.bytesDownloaded / (1024 * 1024)} of ${downloadState.totalBytes / (1024 * 1024)} MB",
+                        left = "正在下载 ${downloadState.bytesDownloaded / (1024 * 1024)} / ${downloadState.totalBytes / (1024 * 1024)} MB",
                         right = "${(downloadState.progress * 100).toInt()}%"
                     )
                 }
                 isDownloadingThis && downloadState is ModelDownloadState.Extracting -> {
                     ProgressBlock(
                         progress = downloadState.progress,
-                        left = "Unpacking… big models can take a few minutes",
+                        left = "正在解压模型文件…",
                         right = "${(downloadState.progress * 100).toInt()}%"
                     )
                 }
@@ -493,7 +426,7 @@ private fun SpeechModelCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isActive) "Installed · transcribing with this model" else "Installed",
+                            text = if (isInUse) "已就绪 · 当前正在使用" else "已就绪",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.weight(1f)
@@ -504,12 +437,12 @@ private fun SpeechModelCard(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.DeleteOutline,
-                                contentDescription = "Delete ${model.name} model",
+                                contentDescription = "删除模型",
                                 tint = MaterialTheme.colorScheme.error
                             )
                         }
                     }
-                    if (!isActive) {
+                    if (!isInUse) {
                         OutlinedButton(
                             onClick = onSelect,
                             shape = RoundedCornerShape(10.dp),
@@ -518,8 +451,8 @@ private fun SpeechModelCard(
                                 .testTag("select_asr_${model.id}")
                         ) {
                             Text(
-                                if (switchesLatencyTo != null) "Use this model (switches to $switchesLatencyTo)"
-                                else "Use this model"
+                                if (switchesLatencyTo != null) "切换为此模型（同时切至$switchesLatencyTo）"
+                                else "使用此模型"
                             )
                         }
                     }
@@ -541,7 +474,7 @@ private fun SpeechModelCard(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(if (anotherDownloadRunning) "Another download is running" else "Download")
+                        Text(if (anotherDownloadRunning) "其他模型正在下载中" else "下载模型")
                     }
                 }
             }
@@ -577,6 +510,7 @@ private fun SpeechModelCard(
 @Composable
 private fun LanguagePackRow(
     language: SupportedLanguage,
+    displayNameZh: String,
     isDownloaded: Boolean,
     downloadProgress: Int?,
     onDownload: () -> Unit,
@@ -595,7 +529,7 @@ private fun LanguagePackRow(
                 Text(text = language.flagEmoji, fontSize = 22.sp)
                 Spacer(modifier = Modifier.width(12.dp))
                 Text(
-                    text = language.displayName,
+                    text = displayNameZh,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f)
@@ -607,7 +541,7 @@ private fun LanguagePackRow(
                     )
                     isDownloaded -> {
                         Text(
-                            text = "Installed",
+                            text = "已就绪",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -617,7 +551,7 @@ private fun LanguagePackRow(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.DeleteOutline,
-                                contentDescription = "Delete ${language.displayName} pack",
+                                contentDescription = "删除语言包",
                                 tint = MaterialTheme.colorScheme.error
                             )
                         }
@@ -626,7 +560,7 @@ private fun LanguagePackRow(
                         onClick = onDownload,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.testTag("download_lang_${language.code}")
-                    ) { Text("Download") }
+                    ) { Text("下载") }
                 }
             }
             if (downloadProgress != null) {
