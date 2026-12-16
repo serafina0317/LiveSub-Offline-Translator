@@ -18,11 +18,11 @@ import java.util.concurrent.atomic.AtomicInteger
  * 100% free, zero-API-key translation engines selectable by the user.
  */
 enum class TranslationEngineType(val code: Int, val label: String, val shortLabel: String) {
-    SMART_AUTO(0, "智能自动（必应优先 + 离线兜底）", "智能"),
-    OPUS_MT_OFFLINE(1, "内置开源离线（OPUS-MT）", "离线"),
-    BING_CN_ONLY(2, "仅国内必应（免翻墙）", "必应"),
-    ML_KIT_OFFLINE(3, "谷歌离线（ML Kit）", "ML Kit"),
-    GOOGLE_ONLINE(4, "谷歌在线（免费）", "谷歌在线");
+    SMART_AUTO(0, "智能优先", "智能优先"),
+    OPUS_MT_OFFLINE(1, "本地离线", "本地离线"),
+    BING_CN_ONLY(2, "必应翻译", "必应翻译"),
+    ML_KIT_OFFLINE(3, "Google 离线", "Google 离线"),
+    GOOGLE_ONLINE(4, "Google 在线", "Google 在线");
 
     companion object {
         fun fromCode(code: Int): TranslationEngineType =

@@ -142,6 +142,10 @@ class SpeechRecognizerEngine(
     private val phraseAssembler = SentenceAssembler(pauseMs = 550L, continuationPauseMs = 1_200L)
     // Tracks completed sentences already split & archived to upper zone during pseudo-streaming
     private val archivedDraftSentences = mutableListOf<String>()
+    // Atomic commit state for bottom-line live draft (prevents Sentence A from vanishing without archiving)
+    private var activeBottomDraftText: String = ""
+    private var activeBottomDraftDurationSec: Float = 0f
+    private var activeBottomDraftLanguage: String? = null
     var joinSentencePieces: Boolean
         get() = sentenceAssembler.isEnabled
         set(value) {
@@ -172,9 +176,9 @@ class SpeechRecognizerEngine(
         private const val VOSK_CHUNK_BYTES = VOSK_CHUNK_SAMPLES * 2
 
         const val CHUNK_SIZE_SAMPLES = 1600
-        // Tuned to avoid chopping movie/game lines mid-sentence: 0.85s default trailing silence,
+        // Tuned to avoid chopping movie/game lines mid-sentence: 1.1s default trailing silence,
         // soft-split safeguard around 8s or 20 words.
-        const val DEFAULT_SILENCE_ENDPOINT_DELAY = 0.85f
+        const val DEFAULT_SILENCE_ENDPOINT_DELAY = 1.10f
         const val DEFAULT_MAX_UTTERANCE_WINDOW = 8.0f
         const val DEFAULT_NO_SPEECH_RESTART_DELAY = 1.2f
         const val DEFAULT_MIN_SENTENCE_LENGTH = 0.0f
@@ -580,6 +584,9 @@ class SpeechRecognizerEngine(
         sentenceAssembler.clear()
         phraseAssembler.clear()
         archivedDraftSentences.clear()
+        activeBottomDraftText = ""
+        activeBottomDraftDurationSec = 0f
+        activeBottomDraftLanguage = null
         noiseTextFilter.reset()
         audioFeedingStarted = false
         utteranceSpeechStartMs = 0L
@@ -872,6 +879,23 @@ class SpeechRecognizerEngine(
             // A phrase cut at a comma waits briefly for the rest of its sentence
             phraseAssembler.onTick(now, isSpeaking = phraseRecognizer.isSpeaking || phraseRecognizer.hasPiecesInProgress)?.let { sentence ->
                 emitFinalUtterance(sentence.text, sentence.utteranceId, sentence.language)
+                activeBottomDraftText = ""
+                activeBottomDraftDurationSec = 0f
+                _partialTextFlow.value = ""
+            }
+            // Atomic commit guard: if VAD is silent and no pieces are pending, never leave an
+            // un-archived bottom draft stranded or silently discarded.
+            if (!phraseRecognizer.isSpeaking && !phraseRecognizer.hasPiecesInProgress && activeBottomDraftText.isNotBlank()) {
+                val pending = activeBottomDraftText
+                val dur = activeBottomDraftDurationSec
+                val lang = activeBottomDraftLanguage
+                activeBottomDraftText = ""
+                activeBottomDraftDurationSec = 0f
+                if (!OfflinePhraseRecognizer.isShortHallucination(pending, dur)) {
+                    val commitId = currentUtteranceId
+                    currentUtteranceId = utteranceEpochCounter.incrementAndGet()
+                    emitFinalUtterance(pending, commitId, lang)
+                }
                 _partialTextFlow.value = ""
             }
         } catch (t: Throwable) {
@@ -888,6 +912,7 @@ class SpeechRecognizerEngine(
      */
     private fun handleDraftPhrase(phrase: OfflinePhraseRecognizer.Phrase) {
         if (!phrase.isSpeech || !SpeechValidator.isGenuineSpeech(phrase.text)) return
+        if (OfflinePhraseRecognizer.isShortHallucination(phrase.text, phrase.durationSec)) return
         val filtered = noiseTextFilter.filter(phrase.text, learn = false) ?: return
         val parts = SentenceAssembler.splitSentences(filtered)
         if (parts.isEmpty()) return
@@ -910,9 +935,14 @@ class SpeechRecognizerEngine(
         } else {
             activeTail
         }
-        if (combined.isNotBlank() && combined != _partialTextFlow.value) {
-            _partialTextFlow.value = combined
-            emitPartialUtterance(combined, currentUtteranceId, phrase.language)
+        if (combined.isNotBlank() && !OfflinePhraseRecognizer.isShortHallucination(combined, phrase.durationSec)) {
+            activeBottomDraftText = combined
+            activeBottomDraftDurationSec = phrase.durationSec
+            activeBottomDraftLanguage = phrase.language
+            if (combined != _partialTextFlow.value) {
+                _partialTextFlow.value = combined
+                emitPartialUtterance(combined, currentUtteranceId, phrase.language)
+            }
         }
     }
 
@@ -921,8 +951,21 @@ class SpeechRecognizerEngine(
 
     /** Must hold [recognizerLock]. */
     private fun handlePhrase(phrase: OfflinePhraseRecognizer.Phrase, now: Long) {
-        if (!phrase.isSpeech) {
-            Log.d(TAG, "Dropped music/laughter: ${phrase.text}")
+        val fallbackDraft = activeBottomDraftText
+        val fallbackDuration = activeBottomDraftDurationSec
+        val fallbackLang = activeBottomDraftLanguage
+
+        if (!phrase.isSpeech || OfflinePhraseRecognizer.isShortHallucination(phrase.text, phrase.durationSec)) {
+            Log.d(TAG, "Dropped music/laughter/hallucination: ${phrase.text}")
+            // Atomic commit: if a valid longer bottom draft existed before this short noise, commit it first!
+            if (fallbackDraft.isNotBlank() && !OfflinePhraseRecognizer.isShortHallucination(fallbackDraft, fallbackDuration)) {
+                val commitId = currentUtteranceId
+                currentUtteranceId = utteranceEpochCounter.incrementAndGet()
+                emitFinalUtterance(fallbackDraft, commitId, fallbackLang)
+            }
+            activeBottomDraftText = ""
+            activeBottomDraftDurationSec = 0f
+            _partialTextFlow.value = ""
             return
         }
         if (!SpeechValidator.isGenuineSpeech(phrase.text)) return
@@ -943,6 +986,14 @@ class SpeechRecognizerEngine(
 
         // Also split overly long continuous sentences (>18 words) cleanly at the nearest comma/semicolon
         val finalParts = remainingParts.flatMap { SentenceAssembler.splitLongClause(it, maxWords = 18) }
+        if (finalParts.isEmpty()) {
+            // Everything in this piece was already archived during pseudo-streaming
+            activeBottomDraftText = ""
+            activeBottomDraftDurationSec = 0f
+            _partialTextFlow.value = ""
+            return
+        }
+
         for (part in finalParts) {
             phraseAssembler.breakBefore(part)?.let { waiting ->
                 Log.d(TAG, "Writing system changed: ending the waiting sentence (utteranceId=${waiting.utteranceId}): ${waiting.text}")
@@ -953,8 +1004,13 @@ class SpeechRecognizerEngine(
             val sentence = phraseAssembler.onPiece(part, utteranceId, now, phrase.language)
             if (sentence.isFinal) {
                 emitFinalUtterance(sentence.text, sentence.utteranceId, sentence.language)
+                activeBottomDraftText = ""
+                activeBottomDraftDurationSec = 0f
                 _partialTextFlow.value = ""
             } else {
+                activeBottomDraftText = sentence.text
+                activeBottomDraftDurationSec = phrase.durationSec
+                activeBottomDraftLanguage = sentence.language
                 _partialTextFlow.value = sentence.text
                 emitPartialUtterance(sentence.text, sentence.utteranceId, sentence.language)
             }

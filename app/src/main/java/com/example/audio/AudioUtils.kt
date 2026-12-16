@@ -78,9 +78,12 @@ object AudioUtils {
         if (validRead <= 0) return FloatArray(0)
         return if (isStereo) {
             val frames = validRead / 2
-            FloatArray(frames) { i -> (buffer[i * 2] + buffer[i * 2 + 1]) / 65536.0f }
+            FloatArray(frames) { i ->
+                val avg = (buffer[i * 2].toInt() + buffer[i * 2 + 1].toInt()) * 0.5f
+                (avg / 32768.0f).coerceIn(-1.0f, 1.0f)
+            }
         } else {
-            FloatArray(validRead) { i -> buffer[i] / 32768.0f }
+            FloatArray(validRead) { i -> (buffer[i].toInt() / 32768.0f).coerceIn(-1.0f, 1.0f) }
         }
     }
 

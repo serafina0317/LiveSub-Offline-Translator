@@ -429,13 +429,13 @@ class OfflinePhraseRecognizer private constructor(
             val decoded = tidyJapanese(JniSafeTokens.decodeText(result.text).trim())
             val text = if (family == OfflineFamily.WHISPER) removeSoundLabels(decoded) else decoded
             val language = normalizeLanguageTag(result.lang)
-            val isSpeech = isSpeechResult(text, result.event)
+            val isSpeech = isSpeechResult(text, result.event) && !isShortHallucination(text, durationSec)
             val elapsedMs = SystemClock.elapsedRealtime() - started
             if (!isDraft) {
                 Log.d(TAG, "Phrase (${"%.1f".format(durationSec)} s audio${if (cutMidSpeech) ", cut" else ""}, $elapsedMs ms, " +
                     "lang=$language event=${result.event}): $text")
             }
-            if (text.isEmpty()) return null
+            if (text.isEmpty() || !isSpeech) return null
             return Phrase(text, language, isSpeech, durationSec, elapsedMs / 1000f, cutMidSpeech, isDraft)
         } catch (t: Throwable) {
             Log.e(TAG, "Offline recognition failed", t)
@@ -457,18 +457,19 @@ class OfflinePhraseRecognizer private constructor(
         private const val TAG = "OfflinePhraseRecognizer"
         private const val SAMPLE_RATE = 16000
         private const val VAD_WINDOW = 512
-        // Shorter than 0.25 s is a click or breath, not a phrase
-        private const val MIN_PHRASE_SAMPLES = SAMPLE_RATE / 4
+        // Shorter than 0.45 s is a click, breath, or BGM transient — never send to decoder
+        private const val MIN_PHRASE_SAMPLES = (SAMPLE_RATE * 0.45f).toInt()
 
-        // Speech detector tuning for English video subtitles:
-        // Lower speech onset threshold + 500ms pre-roll prevents swallowing initial words ("Can", "Is", "The").
-        private const val VAD_MIN_SILENCE_SEC = 0.85f
-        private const val VAD_MIN_SPEECH_SEC = 0.16f
-        private const val VAD_MAX_SPEECH_SEC = 8.0f
+        // Speech detector tuning for English video/game audio:
+        // High Silero VAD probability threshold (0.62) prevents BGM from triggering false recordings.
+        // 1.10s default trailing silence avoids chopping dramatic pauses in movies/games.
+        private const val VAD_MIN_SILENCE_SEC = 1.10f
+        private const val VAD_MIN_SPEECH_SEC = 0.28f
+        private const val VAD_MAX_SPEECH_SEC = 12.0f
 
-        // Pseudo-streaming live preview cadence (~720ms interval, min 480ms audio)
+        // Pseudo-streaming live preview cadence (~720ms interval, requires >= 600ms valid speech)
         private const val LIVE_PREVIEW_INTERVAL_SAMPLES = (SAMPLE_RATE * 0.72f).toInt()
-        private const val LIVE_PREVIEW_MIN_SAMPLES = (SAMPLE_RATE * 0.48f).toInt()
+        private const val LIVE_PREVIEW_MIN_SAMPLES = (SAMPLE_RATE * 0.60f).toInt()
 
         // Speech is sent piece by piece. Quiet = below GAP_LEVEL of the speech's usual loudness.
         // A sentence break or the longest piece (both from PieceTiming) ends a piece, once it is
@@ -491,8 +492,8 @@ class OfflinePhraseRecognizer private constructor(
         // Pre-roll ring buffer lead-in before each detected speech onset: 500 ms
         // so soft initial English words like "Can", "Is", "The" are never swallowed.
         private const val LEAD_IN_SAMPLES = (SAMPLE_RATE * 0.50f).toInt()
-        // Enough for the longest phrase plus its lead-in and the pause after it
-        private const val RECENT_SAMPLES = SAMPLE_RATE * 14
+        // 20-second ring buffer so pseudo-streaming always passes full accumulated sentence context
+        private const val RECENT_SAMPLES = SAMPLE_RATE * 20
 
         private val CJK = Regex("[\\p{IsHiragana}\\p{IsKatakana}\\p{IsHan}ー]")
         private val SPACE_BETWEEN_CJK = Regex("(?<=[\\p{IsHiragana}\\p{IsKatakana}\\p{IsHan}ー])\\s+(?=[\\p{IsHiragana}\\p{IsKatakana}\\p{IsHan}ー])")
@@ -537,8 +538,8 @@ class OfflinePhraseRecognizer private constructor(
                 config = VadModelConfig(
                     sileroVadModelConfig = SileroVadModelConfig(
                         model = vadFile.absolutePath,
-                        threshold = 0.35f,
-                        minSilenceDuration = minSilenceSec.coerceIn(0.45f, 2.0f),
+                        threshold = 0.62f,
+                        minSilenceDuration = minSilenceSec.coerceIn(0.50f, 2.2f),
                         minSpeechDuration = VAD_MIN_SPEECH_SEC,
                         windowSize = VAD_WINDOW,
                         maxSpeechDuration = VAD_MAX_SPEECH_SEC
@@ -632,6 +633,29 @@ class OfflinePhraseRecognizer private constructor(
             "thank you for watching", "thanks for watching", "please subscribe", "subtitles by",
             "ご視聴ありがとうございました", "チャンネル登録", "字幕", "請不吝點贊", "订阅"
         )
+
+        // Common single-word / filler hallucinations produced by ASR models on short BGM or silence
+        private val SHORT_HALLUCINATION_FILLERS = setOf(
+            "yeah", "yes", "okay", "ok", "thanks", "thank you",
+            "oh", "uh", "um", "hmm", "mhm", "you", "the", "it's", "its"
+        )
+        private const val HALLUCINATION_MAX_DURATION_SEC = 1.3f
+
+        /**
+         * Drops background-music/silence hallucinations: if the decoded text is only a single
+         * common filler word (ignoring case & punctuation) and the audio segment is shorter
+         * than 1.3 seconds, discard it completely.
+         */
+        fun isShortHallucination(text: String, durationSec: Float): Boolean {
+            if (durationSec >= HALLUCINATION_MAX_DURATION_SEC) return false
+            val normalized = text
+                .lowercase(java.util.Locale.US)
+                .replace(Regex("[^a-z'\\s]"), "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (normalized.isEmpty()) return true
+            return normalized in SHORT_HALLUCINATION_FILLERS
+        }
 
         fun isWhisperHallucination(text: String): Boolean {
             val normalized = text.lowercase().trim()

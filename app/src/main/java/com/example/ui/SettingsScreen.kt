@@ -138,7 +138,7 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
         // 1. Speech Recognition & Pacing
-        FrostedSettingsCard(title = "听写与语速断句") {
+        FrostedSettingsCard(title = "语音识别") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -151,9 +151,9 @@ fun SettingsScreen(
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("内置引擎：Parakeet TDT v2 (English)", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = LumaTextPrimary)
+                    Text("Parakeet TDT v2 · 本地高精度英文识别", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = LumaTextPrimary)
                     Text(
-                        text = if (model.id in ready) "已就绪 · 500ms 句首防吞词 + 伪流式低延迟刷新" else "正在初始化内置模型…",
+                        text = if (model.id in ready) "已就绪" else "正在准备语音模型...",
                         fontSize = 11.sp,
                         color = LumaTextSecondary
                     )
@@ -163,8 +163,8 @@ fun SettingsScreen(
             SettingHairline()
 
             FrostedChoiceGroup(
-                title = "语速断句停顿",
-                subtitle = "防电影戏剧停顿误切句，下次开始字幕生效",
+                title = "断句节奏",
+                subtitle = "根据语速调整停顿切分灵敏度",
                 options = SpeechPacing.entries.map { it.code to it.label },
                 selected = currentPacing.code,
                 tagPrefix = "chip_speech_pacing_"
@@ -176,23 +176,23 @@ fun SettingsScreen(
             SettingHairline()
 
             FrostedChoiceGroup(
-                title = "内置人声降噪（GTCRN）",
-                subtitle = "观影/游戏内录默认关闭以防吞轻读辅音；嘈杂环境麦克风收音时可开启",
+                title = "环境降噪",
+                subtitle = "麦克风收音嘈杂时可开启，内录建议关闭",
                 options = listOf(
-                    NoiseReduction.OFF.code to "关闭（默认）",
+                    NoiseReduction.OFF.code to "关闭",
                     NoiseReduction.NORMAL.code to "标准",
-                    NoiseReduction.STRONG.code to "强力"
+                    NoiseReduction.STRONG.code to "增强"
                 ),
                 selected = NoiseReduction.fromCode(settings.noiseReduction).code,
                 tagPrefix = "chip_noise_reduction_"
             ) { scope.launch { repo.updateNoiseReduction(it) } }
         }
 
-        // 2. Free Multi-Engine Translation (Zero API Key)
-        FrostedSettingsCard(title = "翻译引擎（100% 免费免 Key）") {
+        // 2. Bilingual Translation
+        FrostedSettingsCard(title = "双语翻译") {
             FrostedSwitchRow(
-                title = "底行仅显示英文（说完再出中文）",
-                subtitle = "默认关闭（底行即时用内置离线引擎刷新浅灰中文草稿，定稿后自动用必应锁定高质量译文）",
+                title = "整句完成后再显示译文",
+                subtitle = "开启后底行仅显示英文，句子结束时统一译出中文",
                 checked = settings.bottomLineEnglishOnly,
                 tag = "toggle_bottom_line_en_only"
             ) { scope.launch { repo.updateBottomLineEnglishOnly(it) } }
@@ -200,12 +200,8 @@ fun SettingsScreen(
             SettingHairline()
 
             FrostedChoiceGroup(
-                title = "英译中策略",
-                subtitle = if (opusReady) {
-                    "已内置开源离线翻译模型（OPUS-MT）；智能自动优先走国内必应，断网或超时自动无缝切换离线引擎。"
-                } else {
-                    "智能自动优先使用国内必应免费翻译，异常时自动静默兜底。"
-                },
+                title = "翻译模式",
+                subtitle = "默认优先在线翻译，无网络时自动切换本地离线翻译",
                 options = TranslationEngineType.entries.map { it.code to it.label },
                 selected = engineType.code,
                 tagPrefix = "chip_translation_engine_"
@@ -229,12 +225,12 @@ fun SettingsScreen(
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("谷歌离线翻译包（ML Kit，可选）", fontSize = 13.sp, color = LumaTextPrimary)
+                    Text("Google 离线翻译包", fontSize = 13.sp, color = LumaTextPrimary)
                     Text(
                         text = when {
-                            isDownloadingMlKit -> "正在下载英中离线语言包…"
+                            isDownloadingMlKit -> "正在下载中..."
                             mlKitZhReady -> "已就绪"
-                            else -> "未下载（不影响智能自动与内置离线引擎）"
+                            else -> "未下载（仅在使用 Google 离线模式时需要）"
                         },
                         fontSize = 11.sp,
                         color = LumaTextSecondary

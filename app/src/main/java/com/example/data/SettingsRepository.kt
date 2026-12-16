@@ -27,7 +27,7 @@ data class AppSettings(
     val noiseGateThreshold: Float = 0f, // 0 = off. Range 0.000 to 0.050
 
     // ---- Developer: recognition and translation ----
-    val silenceEndpointDelay: Float = 0.85f, // seconds: Fast 0.55s / Standard 0.85s (default) / Movie Slow 1.25s
+    val silenceEndpointDelay: Float = 1.10f, // seconds: Fast 0.65s / Standard 1.10s (default) / Slow 1.50s
     val maxUtteranceWindow: Float = 8.0f,    // seconds, 5 to 25 (soft-split safeguard)
     val noSpeechRestartDelay: Float = 1.2f, // seconds, 0.5 to 3.0: no words -> fresh stream
     val minSentenceLength: Float = 0.0f,    // seconds, 0 to 3: shortest sentence a pause may end

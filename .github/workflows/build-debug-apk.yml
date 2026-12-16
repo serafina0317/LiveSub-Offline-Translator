@@ -1,4 +1,4 @@
-name: Build LumaSub v4-fix APK
+name: Build LumaSub v5 APK
 
 on:
   push:
@@ -109,17 +109,17 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew assembleDebug --no-daemon
 
-      - name: Rename output APK to LumaSub-v4-fix.apk
+      - name: Rename output APK to LumaSub-v5.apk
         run: |
           set -euo pipefail
           APK_SRC="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)"
           test -n "$APK_SRC" && test -s "$APK_SRC"
-          cp "$APK_SRC" app/build/outputs/apk/debug/LumaSub-v4-fix.apk
-          ls -lh app/build/outputs/apk/debug/LumaSub-v4-fix.apk
+          cp "$APK_SRC" app/build/outputs/apk/debug/LumaSub-v5.apk
+          ls -lh app/build/outputs/apk/debug/LumaSub-v5.apk
 
-      - name: Upload LumaSub-v4-fix.apk artifact
+      - name: Upload LumaSub-v5.apk artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LumaSub-v4-fix
-          path: app/build/outputs/apk/debug/LumaSub-v4-fix.apk
+          name: LumaSub-v5
+          path: app/build/outputs/apk/debug/LumaSub-v5.apk
           if-no-files-found: error

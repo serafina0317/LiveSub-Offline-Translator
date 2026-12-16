@@ -82,14 +82,14 @@ enum class SubtitleDisplayMode(val code: Int, val label: String) {
 
 /** Three-level speech pacing presets controlling sentence-end silence threshold. */
 enum class SpeechPacing(val code: Int, val label: String, val silenceSec: Float) {
-    FAST(0, "快语速（播客）", 0.55f),
-    STANDARD(1, "标准（默认）", 0.85f),
-    SLOW_MOVIE(2, "电影慢语速", 1.25f);
+    FAST(0, "紧凑", 0.65f),
+    STANDARD(1, "标准", 1.10f),
+    SLOW_MOVIE(2, "舒缓", 1.50f);
 
     companion object {
         fun fromSilence(sec: Float): SpeechPacing = when {
-            sec <= 0.68f -> FAST
-            sec >= 1.05f -> SLOW_MOVIE
+            sec <= 0.85f -> FAST
+            sec >= 1.30f -> SLOW_MOVIE
             else -> STANDARD
         }
     }

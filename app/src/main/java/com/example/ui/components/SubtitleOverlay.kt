@@ -406,6 +406,8 @@ private fun DualZoneSubtitleContent(
     var activeDraftTranslation by remember { mutableStateOf("") }
     var lastFinalizedUtteranceId by remember { mutableStateOf(0L) }
     var lastFinalizedOriginal by remember { mutableStateOf("") }
+    var prevLivePartial by remember { mutableStateOf("") }
+    var localPendingIdCounter by remember { mutableStateOf(-1L) }
 
     // Ephemeral clear: when user stops capture, wipe in-memory history cleanly
     var wasListening by remember { mutableStateOf(isListening) }
@@ -455,6 +457,29 @@ private fun DualZoneSubtitleContent(
 
     LaunchedEffect(partialText) {
         val cleaned = partialText.trim()
+        // Atomic UI-level commit safety net: if bottom-line English clears or switches to a brand-new
+        // sentence before the async online final translation returns, immediately archive the previous
+        // bottom-line sentence into historyItems so it NEVER vanishes from screen.
+        val prev = prevLivePartial
+        if (prev.isNotEmpty() && prev != cleaned) {
+            val isSameGrowingSentence = cleaned.isNotEmpty() &&
+                (cleaned.startsWith(prev.take(minOf(12, prev.length)), ignoreCase = true) ||
+                    prev.startsWith(cleaned.take(minOf(12, cleaned.length)), ignoreCase = true))
+            val alreadyInHistory = historyItems.lastOrNull()?.let {
+                normalizeHistoryText(it.originalText) == normalizeHistoryText(prev)
+            } == true
+            if (!isSameGrowingSentence && !alreadyInHistory && normalizeHistoryText(prev) != normalizeHistoryText(lastFinalizedOriginal)) {
+                val pendingId = if (activeDraftUtteranceId > 0L) activeDraftUtteranceId else localPendingIdCounter--
+                historyItems = upsertHistoryItem(
+                    items = historyItems,
+                    id = pendingId,
+                    originalText = prev,
+                    translatedText = activeDraftTranslation,
+                    limit = currentHistoryLimit
+                )
+            }
+        }
+        prevLivePartial = cleaned
         if (cleaned.isNotEmpty() && cleaned != lastFinalizedOriginal) {
             lastFinalizedOriginal = ""
         }
@@ -774,6 +799,9 @@ private fun HistoryZone(
     }
 }
 
+internal fun normalizeHistoryText(text: String): String =
+    text.lowercase(java.util.Locale.US).replace(Regex("[^a-z0-9\\s]"), "").replace(Regex("\\s+"), " ").trim()
+
 internal fun upsertHistoryItem(
     items: List<BilingualHistoryItem>,
     id: Long,
@@ -782,10 +810,33 @@ internal fun upsertHistoryItem(
     limit: Int = DEFAULT_ROLL_UP_HISTORY
 ): List<BilingualHistoryItem> {
     val cap = limit.coerceAtLeast(1)
-    val index = items.indexOfLast { it.id == id }
-    if (index >= 0) {
+    val indexById = items.indexOfLast { it.id == id }
+    if (indexById >= 0) {
         return items.toMutableList().also {
-            it[index] = BilingualHistoryItem(id, originalText, translatedText)
+            val prev = it[indexById]
+            it[indexById] = BilingualHistoryItem(
+                id = id,
+                originalText = originalText.ifBlank { prev.originalText },
+                translatedText = translatedText.ifBlank { prev.translatedText }
+            )
+        }
+    }
+    // If an optimistic atomic commit archived this sentence a moment earlier with a temporary ID,
+    // upgrade it in-place when the locked final translation arrives instead of creating a duplicate!
+    val normNew = normalizeHistoryText(originalText)
+    if (normNew.isNotEmpty()) {
+        val tailStart = (items.size - 3).coerceAtLeast(0)
+        for (i in items.lastIndex downTo tailStart) {
+            if (normalizeHistoryText(items[i].originalText) == normNew) {
+                return items.toMutableList().also {
+                    val prev = it[i]
+                    it[i] = BilingualHistoryItem(
+                        id = if (id > 0L) id else prev.id,
+                        originalText = originalText,
+                        translatedText = translatedText.ifBlank { prev.translatedText }
+                    )
+                }
+            }
         }
     }
     return (items + BilingualHistoryItem(id, originalText, translatedText)).takeLast(cap)
@@ -1015,7 +1066,7 @@ fun FrostedOverlaySettingsModal(
         HairlineDivider()
 
         // Dual-stage translation & denoiser controls
-        ModalRow(label = "底行仅显示英文（说完再出中文）") {
+        ModalRow(label = "整句完成后再显示译文") {
             LumaSwitch(
                 checked = settings.bottomLineEnglishOnly,
                 onCheckedChange = { enabled ->
@@ -1026,7 +1077,7 @@ fun FrostedOverlaySettingsModal(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("翻译引擎", fontSize = 12.sp, color = LumaTextSecondary, fontWeight = FontWeight.Medium)
+            Text("翻译模式", fontSize = 12.sp, color = LumaTextSecondary, fontWeight = FontWeight.Medium)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 TranslationEngineType.entries.forEach { engine ->
                     LumaPill(
@@ -1043,7 +1094,7 @@ fun FrostedOverlaySettingsModal(
             }
         }
 
-        ModalRow(label = "内置人声降噪（嘈杂环境用）") {
+        ModalRow(label = "环境降噪") {
             LumaSwitch(
                 checked = settings.isNoiseReductionEnabled,
                 onCheckedChange = { enabled ->

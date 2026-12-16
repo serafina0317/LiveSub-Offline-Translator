@@ -190,8 +190,8 @@ private fun LumaTopHeader(selectedTab: Int) {
             Text(
                 text = when (selectedTab) {
                     TAB_TRANSLATE -> "实时双语字幕"
-                    TAB_SETTINGS -> "设置与外观定制"
-                    else -> "内置离线模型"
+                    TAB_SETTINGS -> "字幕外观与识别偏好"
+                    else -> "本地语音与翻译模型"
                 },
                 fontSize = 12.sp,
                 letterSpacing = 1.5.sp,
@@ -461,16 +461,9 @@ private fun CenterStatusDisplay(
                             color = LumaTextPrimary
                         )
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = "Parakeet TDT v2 · 双击悬浮字幕可调整外观",
-                        fontSize = 12.sp,
-                        color = LumaTextSecondary,
-                        textAlign = TextAlign.Center
-                    )
                 } else {
                     Text(
-                        text = "正在检查内置模型…",
+                        text = "正在准备语音模型...",
                         fontSize = 13.sp,
                         color = LumaTextSecondary,
                         textAlign = TextAlign.Center

@@ -154,16 +154,16 @@ fun ModelManagementScreen(
             item {
                 ModelSectionTitle(
                     icon = Icons.Default.Mic,
-                    title = "内置高精度英文语音识别",
-                    subtitle = "已直接内置于安装包内，首次启动自动释放，免翻墙开箱即用。"
+                    title = "语音识别模型",
+                    subtitle = "已内置于应用，首次打开自动完成配置"
                 )
             }
 
             item {
                 BuiltInEngineCard(
                     badge = "EN",
-                    title = "Parakeet TDT v2 (English)",
-                    subtitle = "NVIDIA 0.6B INT8 量化版 · 500ms 句首防吞词 · 伪流式低延迟刷新",
+                    title = "Parakeet TDT v2",
+                    subtitle = "本地高精度英文语音识别",
                     isReady = parakeetReady,
                     isExtracting = isExtracting,
                     errorMessage = asrBundledError ?: (bundledInitState as? BundledModelState.Error)?.message?.takeIf { !parakeetReady },
@@ -174,16 +174,16 @@ fun ModelManagementScreen(
             item {
                 ModelSectionTitle(
                     icon = Icons.Default.Translate,
-                    title = "内置开源离线英译中引擎",
-                    subtitle = "负责底行毫秒级实时中文草稿，以及断网/必应超时时的无缝兜底。"
+                    title = "离线翻译模型",
+                    subtitle = "OPUS-MT 英译中模型 · 支持完全离线翻译"
                 )
             }
 
             item {
                 BuiltInEngineCard(
                     badge = "MT",
-                    title = "OPUS-MT (English → 简体中文)",
-                    subtitle = "MarianMT 开源量化模型 · 本地 ONNX 离线推理 · 零 API Key",
+                    title = "OPUS-MT (En → 简中)",
+                    subtitle = "OPUS-MT 英译中模型 · 支持完全离线翻译",
                     isReady = opusReady,
                     isExtracting = isExtracting,
                     errorMessage = mtBundledError ?: (bundledInitState as? BundledModelState.Error)?.message?.takeIf { !opusReady },
@@ -191,7 +191,7 @@ fun ModelManagementScreen(
                 )
             }
 
-            // Collapsed optional ML Kit footer so the screen stays focused on built-in models
+            // Collapsed optional ML Kit footer
             item {
                 Spacer(modifier = Modifier.height(6.dp))
                 val footerShape = RoundedCornerShape(14.dp)
@@ -207,13 +207,13 @@ fun ModelManagementScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "谷歌离线翻译包（ML Kit，可选扩展）",
+                            text = "Google 离线翻译包（可选）",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             color = LumaTextSecondary
                         )
                         Text(
-                            text = "默认无需下载；仅在手动切换至谷歌离线模式时使用",
+                            text = "仅在切换至 Google 离线模式时需要下载",
                             fontSize = 11.sp,
                             color = LumaTextSecondary.copy(alpha = 0.72f)
                         )
