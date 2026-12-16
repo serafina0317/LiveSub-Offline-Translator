@@ -49,10 +49,17 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
     val isCapturing: StateFlow<Boolean> = AudioCaptureService.isServiceRunning
     val audioLevelDb: StateFlow<Float> = AudioCaptureService.liveAudioDb
 
-    // ASR model state
+    // ASR & bundled model state
     val asrDownloadState: StateFlow<ModelDownloadState> = modelManager.downloadState
     val bundledInitState: StateFlow<com.example.asr.BundledModelState> = modelManager.bundledInitState
+    val asrBundledError: StateFlow<String?> = modelManager.asrBundledError
+    val mtBundledError: StateFlow<String?> = modelManager.mtBundledError
+    val isMtReady: StateFlow<Boolean> = modelManager.isMtReady
     val selectedAsrModel: StateFlow<AsrModelConfig> = modelManager.selectedModel
+
+    fun retryBundledExtraction() {
+        modelManager.retryBundledExtraction()
+    }
     val activeAsrDownloadId: StateFlow<String?> = modelManager.activeDownloadId
     val availableAsrModels: List<AsrModelConfig> = modelManager.availableModels
     // The model each latency uses, and the model of the latest download attempt

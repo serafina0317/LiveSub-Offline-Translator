@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -120,17 +121,22 @@ fun SettingsScreen(
 
     val mlKitZhReady = TranslateLanguage.ENGLISH in downloadedLanguages && TranslateLanguage.CHINESE in downloadedLanguages
     val isDownloadingMlKit = TranslateLanguage.ENGLISH in downloadingPacks || TranslateLanguage.CHINESE in downloadingPacks
-    val opusReady = remember(ready) { viewModel.isBuiltInOfflineTranslatorReady() }
+    val opusReady by viewModel.isMtReady.collectAsStateWithLifecycle()
     val currentPacing = SpeechPacing.fromSilence(settings.silenceEndpointDelay)
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 6.dp)
-            .testTag("settings_screen_container"),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
     ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 6.dp)
+                .testTag("settings_screen_container"),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
         // 1. Speech Recognition & Pacing
         FrostedSettingsCard(title = "听写与语速断句") {
             Row(
@@ -388,6 +394,7 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(24.dp))
+        }
     }
 }
 
@@ -402,7 +409,7 @@ private fun FrostedSettingsCard(
             .fillMaxWidth()
             .clip(shape)
             .background(LumaCardSurface)
-            .border(0.5.dp, LumaHairline, shape)
+            .border(0.6.dp, LumaHairline, shape)
             .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
         Text(

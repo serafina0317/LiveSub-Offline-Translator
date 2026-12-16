@@ -1,4 +1,4 @@
-name: Build LumaSub v4 APK
+name: Build LumaSub v4-fix APK
 
 on:
   push:
@@ -21,17 +21,18 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Download and bundle Parakeet TDT v2 (English), Silero VAD, GTCRN, and OPUS-MT En-Zh models
+      - name: Download and bundle Parakeet TDT v2, Silero VAD, GTCRN, and OPUS-MT into APK assets
         run: |
           set -euo pipefail
+          # IMPORTANT: Never prefix asset directories with '_' because AAPT2 ignores <dir>_* by default!
           ASSETS_ROOT="app/src/main/assets/bundled_models"
           WORK_DIR="$(mktemp -d)"
           rm -rf "$ASSETS_ROOT"
           mkdir -p \
             "$ASSETS_ROOT/parakeet_v2_en" \
-            "$ASSETS_ROOT/_vad" \
-            "$ASSETS_ROOT/_denoiser" \
-            "$ASSETS_ROOT/_mt_en_zh"
+            "$ASSETS_ROOT/vad" \
+            "$ASSETS_ROOT/denoiser" \
+            "$ASSETS_ROOT/mt_en_zh"
 
           echo "=== 1. Downloading NVIDIA Parakeet TDT v2 (English int8) ==="
           curl -fSL --retry 3 -o "$WORK_DIR/parakeet_v2_en.tar.bz2" \
@@ -50,47 +51,57 @@ jobs:
           done
           rm -rf "$WORK_DIR/parakeet_v2_en"
 
-          echo "=== 2. Downloading Silero VAD (_vad/silero_vad.onnx) ==="
-          curl -fSL --retry 3 -o "$ASSETS_ROOT/_vad/silero_vad.onnx" \
+          echo "=== 2. Downloading Silero VAD (vad/silero_vad.onnx) ==="
+          curl -fSL --retry 3 -o "$ASSETS_ROOT/vad/silero_vad.onnx" \
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
 
-          echo "=== 3. Downloading GTCRN Speech Denoiser (_denoiser/gtcrn_simple.onnx) ==="
-          curl -fSL --retry 3 -o "$ASSETS_ROOT/_denoiser/gtcrn_simple.onnx" \
+          echo "=== 3. Downloading GTCRN Speech Denoiser (denoiser/gtcrn_simple.onnx) ==="
+          curl -fSL --retry 3 -o "$ASSETS_ROOT/denoiser/gtcrn_simple.onnx" \
             "https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx"
 
-          echo "=== 4. Downloading Open-Source Quantized OPUS-MT En->Zh (MarianMT ONNX) ==="
+          echo "=== 4. Downloading Open-Source Quantized OPUS-MT En->Zh (mt_en_zh/) ==="
           HF_BASE="https://huggingface.co/Xenova/opus-mt-en-zh/resolve/main"
-          curl -fSL --retry 3 -o "$ASSETS_ROOT/_mt_en_zh/encoder_model_quantized.onnx" \
+          curl -fSL --retry 3 -o "$ASSETS_ROOT/mt_en_zh/encoder_model_quantized.onnx" \
             "$HF_BASE/onnx/encoder_model_quantized.onnx"
-          curl -fSL --retry 3 -o "$ASSETS_ROOT/_mt_en_zh/decoder_model_quantized.onnx" \
+          curl -fSL --retry 3 -o "$ASSETS_ROOT/mt_en_zh/decoder_model_quantized.onnx" \
             "$HF_BASE/onnx/decoder_model_quantized.onnx"
-          curl -fSL --retry 3 -o "$ASSETS_ROOT/_mt_en_zh/vocab.json" \
+          curl -fSL --retry 3 -o "$ASSETS_ROOT/mt_en_zh/vocab.json" \
             "$HF_BASE/vocab.json"
-          curl -fSL --retry 3 -o "$ASSETS_ROOT/_mt_en_zh/config.json" \
+          curl -fSL --retry 3 -o "$ASSETS_ROOT/mt_en_zh/config.json" \
             "$HF_BASE/config.json"
 
           rm -rf "$WORK_DIR"
 
-          echo "=== Verifying all required bundled model files ==="
-          REQUIRED_FILES=(
-            "$ASSETS_ROOT/parakeet_v2_en/encoder.int8.onnx"
-            "$ASSETS_ROOT/parakeet_v2_en/decoder.int8.onnx"
-            "$ASSETS_ROOT/parakeet_v2_en/joiner.int8.onnx"
-            "$ASSETS_ROOT/parakeet_v2_en/tokens.txt"
-            "$ASSETS_ROOT/_vad/silero_vad.onnx"
-            "$ASSETS_ROOT/_denoiser/gtcrn_simple.onnx"
-            "$ASSETS_ROOT/_mt_en_zh/encoder_model_quantized.onnx"
-            "$ASSETS_ROOT/_mt_en_zh/decoder_model_quantized.onnx"
-            "$ASSETS_ROOT/_mt_en_zh/vocab.json"
-            "$ASSETS_ROOT/_mt_en_zh/config.json"
-          )
-          for req in "${REQUIRED_FILES[@]}"; do
-            if [ ! -s "$req" ]; then
-              echo "ERROR: Verification failed, missing or empty file: $req"
+          echo "=== Full assets directory listing ==="
+          ls -lhR app/src/main/assets/
+
+          echo "=== Strict size verification (guards against 404 HTML or truncated downloads) ==="
+          check_min_size() {
+            local file="$1"
+            local min_bytes="$2"
+            if [ ! -f "$file" ]; then
+              echo "ERROR: Missing file: $file"
               exit 1
             fi
-          done
-          du -sh "$ASSETS_ROOT"/*
+            local actual
+            actual="$(stat -c%s "$file")"
+            if [ "$actual" -lt "$min_bytes" ]; then
+              echo "ERROR: File too small ($actual < $min_bytes bytes): $file"
+              exit 1
+            fi
+            echo "OK: $file ($actual bytes)"
+          }
+
+          check_min_size "$ASSETS_ROOT/parakeet_v2_en/encoder.int8.onnx" 10000000
+          check_min_size "$ASSETS_ROOT/parakeet_v2_en/decoder.int8.onnx" 1000000
+          check_min_size "$ASSETS_ROOT/parakeet_v2_en/joiner.int8.onnx" 100000
+          check_min_size "$ASSETS_ROOT/parakeet_v2_en/tokens.txt" 1000
+          check_min_size "$ASSETS_ROOT/vad/silero_vad.onnx" 100000
+          check_min_size "$ASSETS_ROOT/denoiser/gtcrn_simple.onnx" 100000
+          check_min_size "$ASSETS_ROOT/mt_en_zh/encoder_model_quantized.onnx" 10000000
+          check_min_size "$ASSETS_ROOT/mt_en_zh/decoder_model_quantized.onnx" 10000000
+          check_min_size "$ASSETS_ROOT/mt_en_zh/vocab.json" 10000
+          check_min_size "$ASSETS_ROOT/mt_en_zh/config.json" 100
 
       - name: Make gradlew executable
         run: chmod +x ./gradlew
@@ -98,17 +109,17 @@ jobs:
       - name: Build Debug APK
         run: ./gradlew assembleDebug --no-daemon
 
-      - name: Rename output APK to LumaSub-v4.apk
+      - name: Rename output APK to LumaSub-v4-fix.apk
         run: |
           set -euo pipefail
           APK_SRC="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)"
           test -n "$APK_SRC" && test -s "$APK_SRC"
-          cp "$APK_SRC" app/build/outputs/apk/debug/LumaSub-v4.apk
-          ls -lh app/build/outputs/apk/debug/LumaSub-v4.apk
+          cp "$APK_SRC" app/build/outputs/apk/debug/LumaSub-v4-fix.apk
+          ls -lh app/build/outputs/apk/debug/LumaSub-v4-fix.apk
 
-      - name: Upload LumaSub-v4.apk artifact
+      - name: Upload LumaSub-v4-fix.apk artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LumaSub-v4
-          path: app/build/outputs/apk/debug/LumaSub-v4.apk
+          name: LumaSub-v4-fix
+          path: app/build/outputs/apk/debug/LumaSub-v4-fix.apk
           if-no-files-found: error

@@ -85,7 +85,12 @@ sealed class ModelDownloadState {
 /** First-launch extraction progress for offline models bundled inside APK assets. */
 sealed class BundledModelState {
     object Idle : BundledModelState()
-    data class Extracting(val progress: Float, val message: String) : BundledModelState()
+    data class Extracting(
+        val progress: Float,
+        val message: String,
+        val copiedMb: Long = 0L,
+        val totalMb: Long = 0L
+    ) : BundledModelState()
     object Ready : BundledModelState()
     data class Error(val message: String) : BundledModelState()
 }
@@ -524,6 +529,18 @@ class ModelManager(private val context: Context) {
     private val _bundledInitState = MutableStateFlow<BundledModelState>(BundledModelState.Idle)
     val bundledInitState: StateFlow<BundledModelState> = _bundledInitState.asStateFlow()
 
+    // Independent readiness & error states for Parakeet ASR vs OPUS-MT offline translator
+    private val _asrBundledError = MutableStateFlow<String?>(null)
+    val asrBundledError: StateFlow<String?> = _asrBundledError.asStateFlow()
+
+    private val _mtBundledError = MutableStateFlow<String?>(null)
+    val mtBundledError: StateFlow<String?> = _mtBundledError.asStateFlow()
+
+    private val _isMtReady = MutableStateFlow(false)
+    val isMtReady: StateFlow<Boolean> = _isMtReady.asStateFlow()
+
+    @Volatile private var extractionRunning = false
+
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     private val _availableStorageMb = MutableStateFlow(0L)
@@ -538,117 +555,200 @@ class ModelManager(private val context: Context) {
     private val modelThatCrashedAtStart: AsrModelConfig? = removeModelThatCrashedOnLoad()
 
     init {
+        startBundledInitialization()
+    }
+
+    /**
+     * Runs once on startup (and can be re-triggered via Retry button on error) in the singleton
+     * ModelManager IO scope so screen navigation never cancels extraction.
+     */
+    fun retryBundledExtraction() {
+        startBundledInitialization()
+    }
+
+    private fun startBundledInitialization() {
+        if (extractionRunning) return
+        extractionRunning = true
         scope.launch {
-            migrateLegacyFlatInstall()
-            cleanupOrphanedTempFiles()
-            extractBundledAssetsIfNeeded()
-            val damagedModel = modelThatCrashedAtStart
-            val ready = refreshReadyModels()
-            // Free space taken by files of earlier installs that are never loaded
-            availableModels.filter { it.id in ready }.forEach { pruneUnusedFiles(it) }
-            refreshAvailableStorage()
-            chooseInitialSelectionIfUnset(ready)
-            if (damagedModel != null && damagedModel.id == _selectedModel.value.id) {
-                _downloadState.value = ModelDownloadState.Error(damagedModelMessage(damagedModel))
+            try {
+                migrateLegacyFlatInstall()
+                cleanupOrphanedTempFiles()
+                extractBundledAssetsIfNeeded()
+                val damagedModel = modelThatCrashedAtStart
+                val ready = refreshReadyModels()
+                availableModels.filter { it.id in ready }.forEach { pruneUnusedFiles(it) }
+                refreshAvailableStorage()
+                chooseInitialSelectionIfUnset(ready)
+                if (damagedModel != null && damagedModel.id == _selectedModel.value.id) {
+                    _downloadState.value = ModelDownloadState.Error(damagedModelMessage(damagedModel))
+                }
+                _hasScannedModels.value = true
+            } finally {
+                extractionRunning = false
             }
-            _hasScannedModels.value = true
         }
     }
 
     /**
-     * Releases bundled offline English ASR models, Silero VAD, and GTCRN denoiser from APK assets
-     * into app internal storage on first launch so the app works immediately without internet.
+     * Releases bundled Parakeet TDT v2 + Silero VAD + GTCRN denoiser AND OPUS-MT En->Zh from APK
+     * assets into internal storage.
+     *
+     * IMPORTANT: Asset subdirectories MUST NOT start with '_' (AAPT2 silently ignores <dir>_*!).
+     * Asset paths use `bundled_models/vad/`, `bundled_models/denoiser/`, `bundled_models/mt_en_zh/`
+     * and extract into `filesDir/models/_vad/`, `_denoiser/`, `_mt_en_zh/`.
      */
     private fun extractBundledAssetsIfNeeded() {
-        try {
-            val assetManager = context.assets
-            val subdirs = assetManager.list(BUNDLED_ASSETS_DIR)?.filter { it.isNotBlank() }.orEmpty()
-            if (subdirs.isEmpty()) {
-                _bundledInitState.value = BundledModelState.Ready
-                return
-            }
+        _asrBundledError.value = null
+        _mtBundledError.value = null
 
-            data class AssetCopyTask(val assetPath: String, val targetFile: File, val groupLabel: String)
-            val pending = mutableListOf<AssetCopyTask>()
-            val modelsRoot = getModelsDirectory()
+        data class AssetSpec(
+            val assetPath: String,
+            val targetFile: File,
+            val minBytes: Long,
+            val groupLabel: String
+        )
 
-            for (subdir in subdirs) {
-                val files = assetManager.list("$BUNDLED_ASSETS_DIR/$subdir")?.filter { it.isNotBlank() }.orEmpty()
-            val label = when (subdir) {
-                "parakeet_v2_en" -> "Parakeet TDT v2 英文语音模型"
-                "kroko_en" -> "英文流式识别模型"
-                "moonshine_en" -> "英文高精短句模型"
-                VAD_DIR -> "语音端点检测模型"
-                DENOISER_DIR -> "人声降噪模型"
-                MT_EN_ZH_DIR -> "开源离线翻译模型"
-                else -> subdir
-            }
-                for (fileName in files) {
-                    val target = File(File(modelsRoot, subdir), fileName)
-                    if (!target.exists() || target.length() < 10L) {
-                        pending.add(AssetCopyTask("$BUNDLED_ASSETS_DIR/$subdir/$fileName", target, label))
-                    }
-                }
-            }
+        val modelsRoot = getModelsDirectory()
+        val parakeetDir = File(modelsRoot, DEFAULT_ACCURATE_MODEL_ID)
+        val vadDir = File(modelsRoot, VAD_DIR)
+        val denoiserDir = File(modelsRoot, DENOISER_DIR)
+        val mtDir = File(modelsRoot, MT_EN_ZH_DIR)
 
-            if (pending.isEmpty()) {
-                _bundledInitState.value = BundledModelState.Ready
-                return
-            }
+        val asrSpecs = listOf(
+            AssetSpec("$BUNDLED_ASSETS_DIR/parakeet_v2_en/encoder.int8.onnx", File(parakeetDir, "encoder.int8.onnx"), 1_000_000L, "Parakeet 语音模型"),
+            AssetSpec("$BUNDLED_ASSETS_DIR/parakeet_v2_en/decoder.int8.onnx", File(parakeetDir, "decoder.int8.onnx"), 100_000L, "Parakeet 语音模型"),
+            AssetSpec("$BUNDLED_ASSETS_DIR/parakeet_v2_en/joiner.int8.onnx", File(parakeetDir, "joiner.int8.onnx"), 10_000L, "Parakeet 语音模型"),
+            AssetSpec("$BUNDLED_ASSETS_DIR/parakeet_v2_en/tokens.txt", File(parakeetDir, "tokens.txt"), 100L, "Parakeet 词表"),
+            AssetSpec("$BUNDLED_ASSETS_DIR/vad/silero_vad.onnx", File(vadDir, VAD_FILENAME), 100_000L, "语音端点检测模型"),
+            AssetSpec("$BUNDLED_ASSETS_DIR/denoiser/gtcrn_simple.onnx", File(denoiserDir, DENOISER_FILENAME), 100_000L, "人声降噪模型")
+        )
 
-            Log.i(TAG, "Extracting ${pending.size} bundled model file(s) from APK assets...")
-            // Estimate total bytes for smooth byte-level progress bar (works directly with noCompress)
-            val fileSizes = pending.map { task ->
-                try {
-                    assetManager.openFd(task.assetPath).use { fd -> fd.length.coerceAtLeast(1L) }
-                } catch (_: Exception) {
-                    1_000_000L
-                }
-            }
-            val totalBytes = fileSizes.sum().coerceAtLeast(1L)
-            var copiedBytes = 0L
-            val buffer = ByteArray(128 * 1024)
+        val mtSpecs = listOf(
+            AssetSpec("$BUNDLED_ASSETS_DIR/mt_en_zh/encoder_model_quantized.onnx", File(mtDir, "encoder_model_quantized.onnx"), 1_000_000L, "OPUS-MT 翻译模型"),
+            AssetSpec("$BUNDLED_ASSETS_DIR/mt_en_zh/decoder_model_quantized.onnx", File(mtDir, "decoder_model_quantized.onnx"), 1_000_000L, "OPUS-MT 翻译模型"),
+            AssetSpec("$BUNDLED_ASSETS_DIR/mt_en_zh/vocab.json", File(mtDir, "vocab.json"), 1_000L, "OPUS-MT 词表"),
+            AssetSpec("$BUNDLED_ASSETS_DIR/mt_en_zh/config.json", File(mtDir, "config.json"), 50L, "OPUS-MT 配置")
+        )
 
-            pending.forEachIndexed { index, task ->
-                _bundledInitState.value = BundledModelState.Extracting(
-                    progress = (copiedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f),
-                    message = "正在释放${task.groupLabel}（${index + 1}/${pending.size}）…"
-                )
-                task.targetFile.parentFile?.mkdirs()
-                val temp = File(task.targetFile.parentFile, "${task.targetFile.name}$STAGING_SUFFIX")
-                try {
-                    var lastReportBytes = copiedBytes
-                    assetManager.open(task.assetPath).use { input ->
-                        BufferedOutputStream(FileOutputStream(temp), buffer.size).use { output ->
-                            var read: Int
-                            while (input.read(buffer).also { read = it } != -1) {
-                                output.write(buffer, 0, read)
-                                copiedBytes += read
-                                if (copiedBytes - lastReportBytes >= 256 * 1024) {
-                                    lastReportBytes = copiedBytes
-                                    _bundledInitState.value = BundledModelState.Extracting(
-                                        progress = (copiedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0.01f, 0.99f),
-                                        message = "正在释放${task.groupLabel}（${((copiedBytes * 100) / totalBytes).coerceIn(1, 99)}%）…"
-                                    )
-                                }
-                            }
-                            output.flush()
-                        }
-                    }
-                    if (task.targetFile.exists()) task.targetFile.delete()
-                    if (!temp.renameTo(task.targetFile)) {
-                        throw IOException("无法写入内置模型文件：${task.targetFile.name}")
-                    }
-                } finally {
-                    if (temp.exists()) temp.delete()
-                }
-            }
-            _bundledInitState.value = BundledModelState.Extracting(1f, "内置模型初始化完成")
+        val assetManager = context.assets
+        val pendingAsr = asrSpecs.filter { !it.targetFile.exists() || it.targetFile.length() < it.minBytes }
+        val pendingMt = mtSpecs.filter { !it.targetFile.exists() || it.targetFile.length() < it.minBytes }
+
+        // If every required file is already on disk, finish immediately
+        if (pendingAsr.isEmpty() && pendingMt.isEmpty()) {
+            _isMtReady.value = true
             _bundledInitState.value = BundledModelState.Ready
-            Log.i(TAG, "All bundled offline models extracted successfully.")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed extracting bundled models from assets", e)
-            _bundledInitState.value = BundledModelState.Error("内置模型初始化失败：${e.localizedMessage ?: e.javaClass.simpleName}")
+            return
+        }
+
+        // Check if this build actually has bundled_models assets (e.g. unit tests don't)
+        val topAssets = try {
+            assetManager.list(BUNDLED_ASSETS_DIR)?.filter { it.isNotBlank() }.orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        if (topAssets.isEmpty()) {
+            val msg = "安装包内未找到 assets/$BUNDLED_ASSETS_DIR 模型目录，请重新下载完整安装包。"
+            Log.e(TAG, msg)
+            _asrBundledError.value = msg
+            _mtBundledError.value = msg
+            _isMtReady.value = false
+            _bundledInitState.value = BundledModelState.Error(msg)
+            return
+        }
+
+        val allPending = pendingAsr + pendingMt
+        val totalBytes = allPending.sumOf { spec ->
+            try {
+                assetManager.openFd(spec.assetPath).use { fd -> fd.length.coerceAtLeast(1L) }
+            } catch (_: Exception) {
+                spec.minBytes
+            }
+        }.coerceAtLeast(1L)
+        val totalMb = (totalBytes / (1024L * 1024L)).coerceAtLeast(1L)
+        var copiedBytes = 0L
+        val buffer = ByteArray(64 * 1024)
+
+        fun copySpec(spec: AssetSpec) {
+            spec.targetFile.parentFile?.mkdirs()
+            val temp = File(spec.targetFile.parentFile, "${spec.targetFile.name}.tmp")
+            try {
+                var lastReportBytes = copiedBytes
+                assetManager.open(spec.assetPath).use { input ->
+                    BufferedOutputStream(FileOutputStream(temp), buffer.size).use { output ->
+                        var read: Int
+                        while (input.read(buffer).also { read = it } != -1) {
+                            output.write(buffer, 0, read)
+                            copiedBytes += read
+                            if (copiedBytes - lastReportBytes >= 256 * 1024) {
+                                lastReportBytes = copiedBytes
+                                val pct = ((copiedBytes * 100) / totalBytes).toInt().coerceIn(1, 99)
+                                val curMb = copiedBytes / (1024L * 1024L)
+                                _bundledInitState.value = BundledModelState.Extracting(
+                                    progress = (copiedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0.01f, 0.99f),
+                                    message = "正在释放模型 $pct% ($curMb / $totalMb MB)",
+                                    copiedMb = curMb,
+                                    totalMb = totalMb
+                                )
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                if (temp.length() < spec.minBytes) {
+                    throw IOException("${spec.assetPath} 文件不完整（${temp.length()} bytes）")
+                }
+                if (spec.targetFile.exists()) spec.targetFile.delete()
+                if (!temp.renameTo(spec.targetFile)) {
+                    throw IOException("无法写入目标文件：${spec.targetFile.name}")
+                }
+            } finally {
+                if (temp.exists()) temp.delete()
+            }
+        }
+
+        // 1. Extract Parakeet TDT v2 + VAD + Denoiser (isolated try/catch)
+        var asrError: String? = null
+        if (pendingAsr.isNotEmpty()) {
+            _bundledInitState.value = BundledModelState.Extracting(
+                progress = 0.01f,
+                message = "正在释放语音模型 1% (0 / $totalMb MB)",
+                copiedMb = 0L,
+                totalMb = totalMb
+            )
+            try {
+                for (spec in pendingAsr) {
+                    copySpec(spec)
+                }
+            } catch (e: Throwable) {
+                asrError = "语音模型释放失败：${e.javaClass.simpleName}: ${e.localizedMessage ?: "未知错误"}"
+                Log.e(TAG, asrError, e)
+                _asrBundledError.value = asrError
+            }
+        }
+
+        // 2. Extract OPUS-MT En->Zh offline translator (isolated try/catch, independent of ASR)
+        var mtError: String? = null
+        if (pendingMt.isNotEmpty()) {
+            try {
+                for (spec in pendingMt) {
+                    copySpec(spec)
+                }
+            } catch (e: Throwable) {
+                mtError = "离线翻译模型释放失败：${e.javaClass.simpleName}: ${e.localizedMessage ?: "未知错误"}"
+                Log.e(TAG, mtError, e)
+                _mtBundledError.value = mtError
+            }
+        }
+
+        _isMtReady.value = mtSpecs.all { it.targetFile.exists() && it.targetFile.length() >= it.minBytes }
+
+        val combinedError = listOfNotNull(asrError, mtError).joinToString("\n").takeIf { it.isNotEmpty() }
+        if (combinedError != null) {
+            _bundledInitState.value = BundledModelState.Error(combinedError)
+        } else {
+            _bundledInitState.value = BundledModelState.Ready
+            Log.i(TAG, "All bundled Parakeet TDT v2, VAD, GTCRN, and OPUS-MT assets extracted successfully.")
         }
     }
 
