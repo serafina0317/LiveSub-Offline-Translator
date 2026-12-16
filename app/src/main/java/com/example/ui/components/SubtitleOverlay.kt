@@ -278,7 +278,7 @@ fun SubtitleOverlay(
                 }
 
                 // Minimal copy toast pill
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = copyToastText != null,
                     enter = fadeIn(),
                     exit = fadeOut(),
