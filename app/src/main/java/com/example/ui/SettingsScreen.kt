@@ -174,13 +174,29 @@ private fun UserSettings(
                 tagPrefix = "chip_linger_"
             ) { scope.launch { repo.updateSubtitleLingerTime(it) } }
 
+            ChoiceSetting(
+                title = "Display mode",
+                subtitle = "Bilingual shows English primary on top and Chinese translation below.",
+                options = com.example.overlay.SubtitleDisplayMode.entries.map { it.code to it.label },
+                selected = com.example.overlay.SubtitleDisplayMode.fromCode(settings.displayMode).code,
+                tagPrefix = "chip_display_mode_"
+            ) { scope.launch { repo.updateDisplayMode(it) } }
+
             SliderSetting(
                 title = "Background",
                 value = settings.overlayOpacity,
                 valueText = "${(settings.overlayOpacity * 100).toInt()}%",
-                range = 0.2f..1f,
+                range = 0.05f..1f,
                 tag = "slider_overlay_opacity"
             ) { scope.launch { repo.updateOverlayOpacity(it) } }
+
+            SliderSetting(
+                title = "Text opacity",
+                value = settings.textOpacity,
+                valueText = "${(settings.textOpacity * 100).toInt()}%",
+                range = 0.3f..1f,
+                tag = "slider_text_opacity"
+            ) { scope.launch { repo.updateTextOpacity(it) } }
 
             SwitchSetting(
                 title = "Open subtitles when starting",
@@ -296,8 +312,8 @@ private fun DeveloperSettings(
                 subtitle = "Longer keeps sentences together; shorter shows translations sooner. Default: ${format1(defaults.silenceEndpointDelay)} s",
                 value = settings.silenceEndpointDelay,
                 valueText = "${format1(settings.silenceEndpointDelay)} s",
-                range = 0.5f..2.5f,
-                steps = 19,
+                range = 0.3f..2.5f,
+                steps = 21,
                 tag = "slider_endpoint_delay"
             ) { scope.launch { repo.updateSilenceEndpointDelay(it) } }
 

@@ -150,7 +150,14 @@ class AudioCaptureService : Service() {
         }
 
         private const val PIPELINE_TAG = "AudioCaptureService"
-        private const val PARTIAL_DEBOUNCE_MS = 480L
+        // Anti-flicker throttling for streaming Chinese draft translations:
+        // refresh at most every ~450ms and after >= 2 new English words (or 900ms max wait).
+        private const val PARTIAL_DEBOUNCE_MS = 450L
+        private const val PARTIAL_MAX_WAIT_MS = 900L
+        private const val PARTIAL_MIN_WORD_DELTA = 2
+
+        private fun countWords(text: String): Int =
+            text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
 
         // Speech -> translation -> history runs for the whole process, not per capture. The last
         // sentence is flushed after the capture loop ends, and its translation finishes after
@@ -171,14 +178,19 @@ class AudioCaptureService : Service() {
             val translatorEngine = getTranslatorEngine(appContext)
             val transcriptDao = AppDatabase.getInstance(appContext).transcriptDao()
 
-            // Partial drafts are throttled (~480 ms) and finals sent at once. The translator
-            // queue keeps only the newest partial, so a slow translation never builds a backlog.
+            // Partial drafts are throttled (~450 ms AND >= 2 new words, with a 900 ms max wait)
+            // so English refreshes word-by-word while Chinese drafts don't flicker on word-order shifts.
+            // Final utterances cancel any pending draft and immediately run a locked full translation.
             pipelineScope.launch(speechForwardingDispatcher) {
                 var lastPartialSentAtMs = 0L
+                var lastPartialUtteranceId = Long.MIN_VALUE
+                var lastTranslatedWordCount = 0
                 var delayedPartial: Job? = null
                 var delayedPartialId = Long.MIN_VALUE
                 fun sendPartial(partial: com.example.asr.AsrUtteranceEvent.Partial) {
                     lastPartialSentAtMs = SystemClock.elapsedRealtime()
+                    lastPartialUtteranceId = partial.utteranceId
+                    lastTranslatedWordCount = countWords(partial.text)
                     Log.d(PIPELINE_TAG, "Forwarding throttled partial draft (epoch=${partial.utteranceId}) to translator: \"${partial.text}\"")
                     translatorEngine.translateText(partial.text, isFinal = false, utteranceId = partial.utteranceId, languageHint = partial.language)
                 }
@@ -189,10 +201,22 @@ class AudioCaptureService : Service() {
                             is com.example.asr.AsrUtteranceEvent.Partial -> {
                                 if (SpeechValidator.isGenuineSpeech(event.text)) {
                                     delayedPartial?.cancel()
-                                    val waitMs = PARTIAL_DEBOUNCE_MS - (SystemClock.elapsedRealtime() - lastPartialSentAtMs)
-                                    if (waitMs <= 0) {
+                                    if (event.utteranceId != lastPartialUtteranceId) {
+                                        lastTranslatedWordCount = 0
+                                    }
+                                    val elapsedMs = SystemClock.elapsedRealtime() - lastPartialSentAtMs
+                                    val wordCount = countWords(event.text)
+                                    val wordDelta = wordCount - lastTranslatedWordCount
+                                    val shouldSendNow = elapsedMs >= PARTIAL_DEBOUNCE_MS &&
+                                        (lastTranslatedWordCount == 0 || wordDelta >= PARTIAL_MIN_WORD_DELTA || elapsedMs >= PARTIAL_MAX_WAIT_MS)
+                                    if (shouldSendNow) {
                                         sendPartial(event)
                                     } else {
+                                        val waitMs = if (wordDelta >= PARTIAL_MIN_WORD_DELTA || lastTranslatedWordCount == 0) {
+                                            (PARTIAL_DEBOUNCE_MS - elapsedMs).coerceAtLeast(120L)
+                                        } else {
+                                            (PARTIAL_MAX_WAIT_MS - elapsedMs).coerceAtLeast(PARTIAL_DEBOUNCE_MS)
+                                        }
                                         delayedPartialId = event.utteranceId
                                         delayedPartial = launch {
                                             delay(waitMs)

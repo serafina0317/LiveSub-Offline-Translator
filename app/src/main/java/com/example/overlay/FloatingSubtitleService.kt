@@ -273,7 +273,9 @@ class FloatingSubtitleService : Service() {
                                 styleCode = newSettings.style.code,
                                 rollUpHistory = newSettings.rollUpHistory,
                                 alignmentCode = newSettings.alignment.code,
-                                themeName = newSettings.theme.name
+                                themeName = newSettings.theme.name,
+                                textOpacity = newSettings.textOpacity,
+                                displayModeCode = newSettings.displayMode.code
                             )
                         } catch (_: Exception) {}
                     }
@@ -293,6 +295,31 @@ class FloatingSubtitleService : Service() {
                 onControlsVisibilityChanged = { visible, controlsHeightPx ->
                     // Keep the subtitles at the same place on screen when the top bar hides or returns
                     moveWindowBy(0, if (visible) -controlsHeightPx else controlsHeightPx)
+                },
+                onRecognitionModeChanged = { isAccuracy ->
+                    val targetMode = if (isAccuracy) {
+                        com.example.asr.RecognitionMode.ACCURACY
+                    } else {
+                        com.example.asr.RecognitionMode.SPEED
+                    }
+                    AudioCaptureService.getModelManager(applicationContext).setMode(targetMode)
+                    settingsSaveScope.launch {
+                        try {
+                            AudioCaptureService.getSpeechEngine(applicationContext).initEngine()
+                        } catch (_: Exception) {}
+                    }
+                },
+                onNoiseReductionChanged = { enabled ->
+                    val code = if (enabled) {
+                        com.example.audio.NoiseReduction.NORMAL.code
+                    } else {
+                        com.example.audio.NoiseReduction.OFF.code
+                    }
+                    settingsSaveScope.launch {
+                        try {
+                            SettingsRepository(applicationContext).updateNoiseReduction(code)
+                        } catch (_: Exception) {}
+                    }
                 }
             )
         }
@@ -333,6 +360,8 @@ class FloatingSubtitleService : Service() {
                     _currentSettings.value = _currentSettings.value.copy(
                         fontSizeSp = appSettings.fontSizeSp,
                         opacity = appSettings.overlayOpacity,
+                        textOpacity = appSettings.textOpacity,
+                        displayMode = SubtitleDisplayMode.fromCode(appSettings.displayMode),
                         maxSubtitleLines = appSettings.maxDisplayLines,
                         maxLines = appSettings.maxDisplayLines,
                         showOriginal = appSettings.showOriginalSpeech,
@@ -341,6 +370,7 @@ class FloatingSubtitleService : Service() {
                         textShadowRadius = appSettings.textShadowRadius,
                         style = SubtitleStyle.fromCode(appSettings.subtitleStyle),
                         widthDp = appSettings.overlayWidthDp,
+                        isNoiseReductionEnabled = appSettings.noiseReduction != com.example.audio.NoiseReduction.OFF.code,
                         rollUpHistory = appSettings.rollUpHistory,
                         alignment = SubtitleAlignment.fromCode(appSettings.subtitleAlignment),
                         theme = OverlayTheme.entries.firstOrNull { it.name == appSettings.overlayTheme } ?: OverlayTheme.CINEMA_DARK

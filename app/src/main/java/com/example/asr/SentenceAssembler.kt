@@ -66,14 +66,18 @@ class SentenceAssembler(
     /**
      * A finished piece from the recognizer, with the [language] the speech model heard (null if
      * it doesn't say). Returns the sentence so far, final if complete.
+     * When [forceComplete] is true (e.g. streaming soft-split), the sentence is finalized immediately.
      */
-    fun onPiece(text: String, utteranceId: Long, nowMs: Long, language: String? = null): Sentence {
-        if (!isEnabled && pieces.isEmpty()) return Sentence(text, utteranceId, isFinal = true, language = language)
+    fun onPiece(text: String, utteranceId: Long, nowMs: Long, language: String? = null, forceComplete: Boolean = false): Sentence {
+        if ((!isEnabled || forceComplete) && pieces.isEmpty()) {
+            return Sentence(text, utteranceId, isFinal = true, language = language)
+        }
         if (pieces.isEmpty()) sentenceId = utteranceId
         pieces.add(Piece(text, language))
         lastPieceAtMs = nowMs
         val joined = joinAll(pieces)
-        val complete = !isEnabled ||
+        val complete = forceComplete ||
+            !isEnabled ||
             looksComplete(joined) ||
             pieces.size >= maxPieces ||
             weightedLength(joined) >= maxLength

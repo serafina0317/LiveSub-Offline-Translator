@@ -110,6 +110,21 @@ class ModelManager(private val context: Context) {
     // the multilingual model covers them.
     val availableModels: List<AsrModelConfig> = listOf(
         AsrModelConfig(
+            id = "kroko_en",
+            name = "English (Streaming Zipformer)",
+            languageCode = "en",
+            languages = listOf("English"),
+            description = "English-specialized streaming Zipformer (Kroko) trained on real-world speech, with punctuation and capitals. Fast word-by-word output. 2025.",
+            downloadUrl = "$RELEASE_URL/sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06.tar.bz2",
+            totalSizeBytes = 57_267_600L,
+            memoryMb = 70,
+            encoderFilename = "encoder.onnx",
+            decoderFilename = "decoder.onnx",
+            joinerFilename = "joiner.onnx",
+            hasPunctuation = true,
+            license = "CC-BY-SA (Kroko community)"
+        ),
+        AsrModelConfig(
             id = "zipformer_multilingual_universal",
             name = "Multilingual",
             languageCode = "multi",
@@ -122,21 +137,6 @@ class ModelManager(private val context: Context) {
             decoderFilename = "decoder-epoch-75-avg-11-chunk-16-left-128.onnx",
             joinerFilename = "joiner-epoch-75-avg-11-chunk-16-left-128.int8.onnx",
             isMultilingual = true
-        ),
-        AsrModelConfig(
-            id = "kroko_en",
-            name = "English",
-            languageCode = "en",
-            languages = listOf("English"),
-            description = "Kroko community model trained on real-world speech, with punctuation and capitals. 2025.",
-            downloadUrl = "$RELEASE_URL/sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06.tar.bz2",
-            totalSizeBytes = 57_267_600L,
-            memoryMb = 70,
-            encoderFilename = "encoder.onnx",
-            decoderFilename = "decoder.onnx",
-            joinerFilename = "joiner.onnx",
-            hasPunctuation = true,
-            license = "CC-BY-SA (Kroko community)"
         ),
         AsrModelConfig(
             id = "xasr_zh_en",
@@ -270,6 +270,25 @@ class ModelManager(private val context: Context) {
         moonshine("uk", "Ukrainian", 111_037_143L, 140),
         moonshine("ko", "Korean", 49_153_415L, 71, size = "tiny"),
         AsrModelConfig(
+            id = "parakeet_v2_en",
+            name = "Parakeet TDT v2 (English)",
+            languageCode = "en",
+            languages = listOf("English"),
+            description = "NVIDIA Parakeet TDT 0.6B v2 (int8). Pure-English high-accuracy phrase model with punctuation and capitals. Needs a modern device. 2025.",
+            downloadUrl = "$RELEASE_URL/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2",
+            totalSizeBytes = 472_000_000L,
+            memoryMb = 650,
+            encoderFilename = "encoder.int8.onnx",
+            decoderFilename = "decoder.int8.onnx",
+            joinerFilename = "joiner.int8.onnx",
+            isMultilingual = false,
+            hasPunctuation = true,
+            license = "CC-BY-4.0",
+            modelType = "nemo_transducer",
+            mode = RecognitionMode.ACCURACY,
+            offlineFamily = OfflineFamily.TRANSDUCER
+        ),
+        AsrModelConfig(
             id = "parakeet_v3",
             name = "Parakeet v3 (European)",
             languageCode = "multi",
@@ -371,8 +390,8 @@ class ModelManager(private val context: Context) {
         // Official sherpa-onnx model release (GitHub)
         const val RELEASE_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models"
 
-        // Default selection on a fresh install
-        const val DEFAULT_MODEL_ID = "zipformer_multilingual_universal"
+        // Default selection on a fresh install: English-specialized streaming Zipformer
+        const val DEFAULT_MODEL_ID = "kroko_en"
         const val DEFAULT_ACCURATE_MODEL_ID = "sensevoice"
 
         // Whisper can be locked to any language code it knows; this marker means "any"

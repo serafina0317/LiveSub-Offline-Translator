@@ -78,6 +78,20 @@ enum class SubtitleAlignment(val code: Int, val label: String) {
     }
 }
 
+/**
+ * Which language lines to display in the floating subtitle overlay.
+ * BILINGUAL is the default: English (original) on top as primary, Chinese (translation) below as secondary.
+ */
+enum class SubtitleDisplayMode(val code: Int, val label: String) {
+    BILINGUAL(0, "双语"),
+    ENGLISH_ONLY(1, "仅英文"),
+    CHINESE_ONLY(2, "仅中文");
+
+    companion object {
+        fun fromCode(code: Int): SubtitleDisplayMode = entries.firstOrNull { it.code == code } ?: BILINGUAL
+    }
+}
+
 /** Most subtitle lines the window can show at once. */
 data class OverlaySubtitle(
     val originalText: String,
@@ -96,14 +110,16 @@ const val DEFAULT_ROLL_UP_HISTORY = 50
 @Immutable
 data class OverlaySettings(
     val theme: OverlayTheme = OverlayTheme.CINEMA_DARK,
-    val fontSizeSp: Float = 17f,
-    val opacity: Float = 0.95f,
+    val fontSizeSp: Float = 18f,
+    val opacity: Float = 0.85f,
+    val textOpacity: Float = 1.0f,
+    val displayMode: SubtitleDisplayMode = SubtitleDisplayMode.BILINGUAL,
     val showOriginal: Boolean = true,
     val isPaused: Boolean = false,
     val isLocked: Boolean = false,
     val maxSubtitleLines: Int = 2, // 1 to MAX_OVERLAY_LINES visible lines
     val maxLines: Int = maxSubtitleLines, // Backwards compatibility alias
-    val lingerTimeSeconds: Float = 3.5f, // 1.0s to 10.0s, or 0f for 'Keep on Screen'
+    val lingerTimeSeconds: Float = 0f, // 0f = keep on screen so history & last sentence remain readable
     val isTextOutlineShadowEnabled: Boolean = true,
     val textShadowRadius: Float = 3.0f,
     val style: SubtitleStyle = SubtitleStyle.ROLL_UP,
@@ -111,6 +127,8 @@ data class OverlaySettings(
     val widthDp: Int = 0,
     // Accuracy recognition mode: subtitles arrive per phrase and stay up longer
     val isAccuracyMode: Boolean = false,
+    // Built-in speech denoiser toggle (true = Normal/Strong, false = Off)
+    val isNoiseReductionEnabled: Boolean = true,
     // Roll-up style: how many past subtitles are kept to scroll back to (upper limit)
     val rollUpHistory: Int = DEFAULT_ROLL_UP_HISTORY,
     val alignment: SubtitleAlignment = SubtitleAlignment.AUTO

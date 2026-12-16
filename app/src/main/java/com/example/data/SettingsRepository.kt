@@ -26,8 +26,8 @@ data class AppSettings(
     val noiseGateThreshold: Float = 0f, // 0 = off. Range 0.000 to 0.050
 
     // ---- Developer: recognition and translation ----
-    val silenceEndpointDelay: Float = 0.8f, // seconds, 0.5 to 2.5
-    val maxUtteranceWindow: Float = 15.0f,  // seconds, 5 to 25
+    val silenceEndpointDelay: Float = 0.45f, // seconds, 0.3 to 2.5 (tuned 0.4-0.5s for responsive streaming)
+    val maxUtteranceWindow: Float = 6.5f,    // seconds, 5 to 25 (soft-split safeguard around 6-7s)
     val noSpeechRestartDelay: Float = 1.2f, // seconds, 0.5 to 3.0: no words -> fresh stream
     val minSentenceLength: Float = 0.0f,    // seconds, 0 to 3: shortest sentence a pause may end
     val singleCharacterMode: Int = 0, // 0 join to next sentence, 1 drop, 2 keep as its own line
@@ -42,12 +42,14 @@ data class AppSettings(
     val noiseReduction: Int = com.example.audio.NoiseReduction.DEFAULT.code,
 
     // ---- User: subtitles ----
-    val subtitleLingerTimeSeconds: Float = 4.0f, // 1 to 10 s, or 0 for "until the next sentence"
-    val overlayOpacity: Float = 0.9f, // 0.20 to 1.00
-    val fontSizeSp: Float = 18.0f, // 12 to 26
+    val subtitleLingerTimeSeconds: Float = 0.0f, // 1 to 10 s, or 0 for "keep on screen"
+    val overlayOpacity: Float = 0.85f, // 0.00 to 1.00
+    val textOpacity: Float = 1.0f, // 0.30 to 1.00
+    val fontSizeSp: Float = 18.0f, // 12 to 28
     val maxDisplayLines: Int = 2, // 1 to MAX_OVERLAY_LINES
     // Roll-up style: past subtitles kept to scroll back to
     val rollUpHistory: Int = com.example.overlay.DEFAULT_ROLL_UP_HISTORY,
+    val displayMode: Int = com.example.overlay.SubtitleDisplayMode.BILINGUAL.code, // 0 bilingual, 1 en only, 2 zh only
     val showOriginalSpeech: Boolean = true,
     val subtitleStyle: Int = 1, // SubtitleStyle code: 0 movie cards, 1 roll-up, 2 live
     val subtitleAlignment: Int = 0,
@@ -87,8 +89,10 @@ class SettingsRepository(context: Context) {
         val KEY_ANTI_FREEZE = booleanPreferencesKey("pref_anti_freeze")
         val KEY_LINGER_TIME = floatPreferencesKey("pref_linger_time")
         val KEY_OPACITY = floatPreferencesKey("pref_opacity")
+        val KEY_TEXT_OPACITY = floatPreferencesKey("pref_text_opacity")
         val KEY_FONT_SIZE = floatPreferencesKey("pref_font_size")
         val KEY_MAX_LINES = intPreferencesKey("pref_max_lines")
+        val KEY_DISPLAY_MODE = intPreferencesKey("pref_display_mode")
         val KEY_SHOW_ORIGINAL = booleanPreferencesKey("pref_show_original")
         // Older on/off setting (movie vs live); only read to carry a saved choice over
         val KEY_MOVIE_STYLE = booleanPreferencesKey("pref_movie_subtitle_style")
@@ -121,11 +125,18 @@ class SettingsRepository(context: Context) {
             noiseReduction = preferences[PreferencesKeys.KEY_NOISE_REDUCTION] ?: d.noiseReduction,
             subtitleLingerTimeSeconds = preferences[PreferencesKeys.KEY_LINGER_TIME] ?: d.subtitleLingerTimeSeconds,
             overlayOpacity = preferences[PreferencesKeys.KEY_OPACITY] ?: d.overlayOpacity,
+            textOpacity = (preferences[PreferencesKeys.KEY_TEXT_OPACITY] ?: d.textOpacity).coerceIn(0.3f, 1.0f),
             fontSizeSp = preferences[PreferencesKeys.KEY_FONT_SIZE] ?: d.fontSizeSp,
             maxDisplayLines = (preferences[PreferencesKeys.KEY_MAX_LINES] ?: d.maxDisplayLines)
                 .coerceIn(1, com.example.overlay.MAX_OVERLAY_LINES),
             rollUpHistory = (preferences[PreferencesKeys.KEY_ROLL_UP_HISTORY] ?: d.rollUpHistory)
                 .coerceIn(com.example.overlay.ROLL_UP_HISTORY_CHOICES.first(), com.example.overlay.ROLL_UP_HISTORY_CHOICES.last()),
+            displayMode = preferences[PreferencesKeys.KEY_DISPLAY_MODE]
+                ?: preferences[PreferencesKeys.KEY_SHOW_ORIGINAL]?.let { showOrig ->
+                    if (showOrig) com.example.overlay.SubtitleDisplayMode.BILINGUAL.code
+                    else com.example.overlay.SubtitleDisplayMode.CHINESE_ONLY.code
+                }
+                ?: d.displayMode,
             showOriginalSpeech = preferences[PreferencesKeys.KEY_SHOW_ORIGINAL] ?: d.showOriginalSpeech,
             subtitleStyle = preferences[PreferencesKeys.KEY_SUBTITLE_STYLE]
                 ?: preferences[PreferencesKeys.KEY_MOVIE_STYLE]?.let { movie -> if (movie) 0 else 2 }
@@ -203,6 +214,17 @@ class SettingsRepository(context: Context) {
         appContext.dataStore.edit { it[PreferencesKeys.KEY_OPACITY] = opacity }
     }
 
+    suspend fun updateTextOpacity(opacity: Float) {
+        appContext.dataStore.edit { it[PreferencesKeys.KEY_TEXT_OPACITY] = opacity.coerceIn(0.3f, 1.0f) }
+    }
+
+    suspend fun updateDisplayMode(modeCode: Int) {
+        appContext.dataStore.edit {
+            it[PreferencesKeys.KEY_DISPLAY_MODE] = modeCode
+            it[PreferencesKeys.KEY_SHOW_ORIGINAL] = modeCode != com.example.overlay.SubtitleDisplayMode.CHINESE_ONLY.code
+        }
+    }
+
     suspend fun updateFontSize(sizeSp: Float) {
         appContext.dataStore.edit { it[PreferencesKeys.KEY_FONT_SIZE] = sizeSp }
     }
@@ -246,13 +268,21 @@ class SettingsRepository(context: Context) {
         styleCode: Int,
         rollUpHistory: Int,
         alignmentCode: Int,
-        themeName: String
+        themeName: String,
+        textOpacity: Float = 1.0f,
+        displayModeCode: Int = if (showOriginal) {
+            com.example.overlay.SubtitleDisplayMode.BILINGUAL.code
+        } else {
+            com.example.overlay.SubtitleDisplayMode.CHINESE_ONLY.code
+        }
     ) {
         appContext.dataStore.edit {
             it[PreferencesKeys.KEY_OVERLAY_THEME] = themeName
             it[PreferencesKeys.KEY_FONT_SIZE] = fontSizeSp
             it[PreferencesKeys.KEY_OPACITY] = opacity
+            it[PreferencesKeys.KEY_TEXT_OPACITY] = textOpacity.coerceIn(0.3f, 1.0f)
             it[PreferencesKeys.KEY_MAX_LINES] = maxLines
+            it[PreferencesKeys.KEY_DISPLAY_MODE] = displayModeCode
             it[PreferencesKeys.KEY_SHOW_ORIGINAL] = showOriginal
             it[PreferencesKeys.KEY_LINGER_TIME] = lingerSeconds
             it[PreferencesKeys.KEY_TEXT_OUTLINE_SHADOW] = textShadow
@@ -293,8 +323,10 @@ class SettingsRepository(context: Context) {
                 PreferencesKeys.KEY_NOISE_REDUCTION,
                 PreferencesKeys.KEY_LINGER_TIME,
                 PreferencesKeys.KEY_OPACITY,
+                PreferencesKeys.KEY_TEXT_OPACITY,
                 PreferencesKeys.KEY_FONT_SIZE,
                 PreferencesKeys.KEY_MAX_LINES,
+                PreferencesKeys.KEY_DISPLAY_MODE,
                 PreferencesKeys.KEY_SHOW_ORIGINAL,
                 PreferencesKeys.KEY_MOVIE_STYLE,
                 PreferencesKeys.KEY_SUBTITLE_STYLE,

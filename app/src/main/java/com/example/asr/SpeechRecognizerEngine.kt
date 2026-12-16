@@ -159,6 +159,8 @@ class SpeechRecognizerEngine(
 
     // Anti-freeze watchdog: time of the last partial change, final, or stream reset.
     private var lastOutputOrResetTime = 0L
+    // Soft-split timer: when the current streaming utterance first produced live words (0L = none yet)
+    private var utteranceSpeechStartMs = 0L
     // Watchdog timestamps are initialized on the first real audio frame rather than at
     // construction time, so model-load lag cannot trigger the watchdog.
     private var audioFeedingStarted = false
@@ -169,10 +171,17 @@ class SpeechRecognizerEngine(
         private const val VOSK_CHUNK_BYTES = VOSK_CHUNK_SAMPLES * 2
 
         const val CHUNK_SIZE_SAMPLES = 1600
-        const val DEFAULT_SILENCE_ENDPOINT_DELAY = 0.8f
-        const val DEFAULT_MAX_UTTERANCE_WINDOW = 15.0f
+        // Tuned for responsive English streaming: 0.45s trailing pause ends a sentence,
+        // and continuous speech is soft-split around 6.5s or 18 words to prevent lower-zone overflow.
+        const val DEFAULT_SILENCE_ENDPOINT_DELAY = 0.45f
+        const val DEFAULT_MAX_UTTERANCE_WINDOW = 6.5f
         const val DEFAULT_NO_SPEECH_RESTART_DELAY = 1.2f
         const val DEFAULT_MIN_SENTENCE_LENGTH = 0.0f
+        const val SOFT_SPLIT_MAX_DURATION_MS = 6_500L
+        const val SOFT_SPLIT_MAX_WORDS = 18
+
+        internal fun countWords(text: String): Int =
+            text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
 
         const val SINGLE_CHAR_JOIN_NEXT = 0
         const val SINGLE_CHAR_DROP = 1
@@ -547,6 +556,7 @@ class SpeechRecognizerEngine(
         phraseAssembler.clear()
         noiseTextFilter.reset()
         audioFeedingStarted = false
+        utteranceSpeechStartMs = 0L
         voskPcmChunkSize = 0
         lastVoskPartial = ""
         synchronized(pcmChunkAccumulator) {
@@ -662,9 +672,21 @@ class SpeechRecognizerEngine(
                         val liveText = noiseTextFilter.filter(sanitizedDraft, learn = false).orEmpty()
                         val now = SystemClock.elapsedRealtime()
 
+                        if (liveText.isNotBlank() && utteranceSpeechStartMs == 0L) {
+                            utteranceSpeechStartMs = now
+                        }
+                        val speechDurationMs = if (utteranceSpeechStartMs > 0L) now - utteranceSpeechStartMs else 0L
+                        val liveWordCount = if (liveText.isNotBlank()) countWords(liveText) else 0
+                        val shouldSoftSplit = liveText.isNotBlank() &&
+                            (speechDurationMs >= SOFT_SPLIT_MAX_DURATION_MS || liveWordCount >= SOFT_SPLIT_MAX_WORDS)
+
                         if (recognizer.isEndpoint(stream)) {
                             val epochId = currentUtteranceId
                             handleFinishedText(sanitizedDraft, epochId, now)
+                            stream = finishUtterance(recognizer, stream, now)
+                        } else if (shouldSoftSplit) {
+                            Log.d(TAG, "Streaming soft-split triggered (duration=${speechDurationMs}ms, words=$liveWordCount): $sanitizedDraft")
+                            handleFinishedText(sanitizedDraft, currentUtteranceId, now, forceComplete = true)
                             stream = finishUtterance(recognizer, stream, now)
                         } else if (isAntiFreezeWatchdogEnabled && now - lastOutputOrResetTime >= ANTI_FREEZE_TIMEOUT_MS) {
                             Log.w(TAG, "Anti-freeze watchdog: no recognizer output for ${now - lastOutputOrResetTime} ms while audio flows; resetting stream")
@@ -728,6 +750,7 @@ class SpeechRecognizerEngine(
             Log.w(TAG, "Failed releasing finished stream: ${t.message}")
         }
         lastOutputOrResetTime = now
+        utteranceSpeechStartMs = 0L
         // Advance to next utterance epoch for subsequent speech
         currentUtteranceId = utteranceEpochCounter.incrementAndGet()
         return next
@@ -738,7 +761,7 @@ class SpeechRecognizerEngine(
      * joined to the start of the next sentence (default), dropped, or kept, per [singleCharacterMode].
      * Splitting a sentence after its first character would otherwise change its meaning.
      */
-    private fun handleFinishedText(rawText: String, utteranceId: Long, now: Long) {
+    private fun handleFinishedText(rawText: String, utteranceId: Long, now: Long, forceComplete: Boolean = false) {
         if (rawText.isBlank()) return
         val text = noiseTextFilter.filter(rawText, learn = true)
         if (text == null) {
@@ -770,7 +793,7 @@ class SpeechRecognizerEngine(
                 Log.d(TAG, "Writing system changed: ending the waiting sentence (utteranceId=${waiting.utteranceId}): ${waiting.text}")
                 emitFinalUtterance(waiting.text, waiting.utteranceId)
             }
-            val sentence = sentenceAssembler.onPiece(part, partId, now)
+            val sentence = sentenceAssembler.onPiece(part, partId, now, forceComplete = forceComplete)
             if (sentence.isFinal) {
                 Log.d(TAG, "Speech endpoint reached (utteranceId=${sentence.utteranceId}). Emitting Final: ${sentence.text}")
                 emitFinalUtterance(sentence.text, sentence.utteranceId)

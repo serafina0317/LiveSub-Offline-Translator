@@ -227,6 +227,8 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
                 val updatedFloating = currentFloating.copy(
                     fontSizeSp = settings.fontSizeSp,
                     opacity = settings.overlayOpacity,
+                    textOpacity = settings.textOpacity,
+                    displayMode = com.example.overlay.SubtitleDisplayMode.fromCode(settings.displayMode),
                     maxSubtitleLines = settings.maxDisplayLines,
                     maxLines = settings.maxDisplayLines,
                     showOriginal = settings.showOriginalSpeech,
@@ -235,6 +237,7 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
                     textShadowRadius = settings.textShadowRadius,
                     style = com.example.overlay.SubtitleStyle.fromCode(settings.subtitleStyle),
                     widthDp = settings.overlayWidthDp,
+                    isNoiseReductionEnabled = settings.noiseReduction != com.example.audio.NoiseReduction.OFF.code,
                     rollUpHistory = settings.rollUpHistory,
                     alignment = com.example.overlay.SubtitleAlignment.fromCode(settings.subtitleAlignment)
                 )
