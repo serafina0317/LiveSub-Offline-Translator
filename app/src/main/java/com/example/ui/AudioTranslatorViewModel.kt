@@ -163,7 +163,7 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
     // Floating overlay window state
     val isFloatingOverlayActive: StateFlow<Boolean> = com.example.overlay.FloatingSubtitleService.isOverlayActive
     val isOverlayLocked: StateFlow<Boolean> = FloatingSubtitleService.currentSettings
-        .map { it.isClickThroughLocked }
+        .map { it.isLocked }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     // Single source of truth for both main timeline and floating overlay
@@ -177,7 +177,7 @@ class AudioTranslatorViewModel(application: Application) : AndroidViewModel(appl
 
     fun setOverlayClickThroughLocked(locked: Boolean) {
         val current = FloatingSubtitleService.currentSettings.value
-        FloatingSubtitleService.updateSettings(current.copy(isClickThroughLocked = locked))
+        FloatingSubtitleService.updateSettings(current.copy(isLocked = locked))
         if (FloatingSubtitleService.isOverlayActive.value) {
             val intent = Intent(context, FloatingSubtitleService::class.java).apply {
                 action = if (locked) {

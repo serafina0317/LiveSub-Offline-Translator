@@ -145,7 +145,7 @@ fun MainScreen(
 
     var selectedTab by remember { mutableIntStateOf(TAB_SUBTITLES) }
 
-    val isParakeetReady = ModelManager.PARAKEET_V2_EN_ID in readyModelIds
+    val isParakeetReady = ModelManager.DEFAULT_ACCURATE_MODEL_ID in readyModelIds
     val canStartCapture = isParakeetReady && bundledState !is BundledModelState.Extracting
 
     LaunchedEffect(Unit) {
@@ -1051,7 +1051,7 @@ private fun RecognitionAndTranslationTab(
     }
     val currentEngine = TranslationEngineType.fromCode(appSettings.translationEngine)
     val selectedEngineTab = when (currentEngine) {
-        TranslationEngineType.OPUS_MT_OFFLINE, TranslationEngineType.GOOGLE_MLKIT_OFFLINE ->
+        TranslationEngineType.OPUS_MT_OFFLINE, TranslationEngineType.ML_KIT_OFFLINE ->
             TranslationEngineType.OPUS_MT_OFFLINE
         TranslationEngineType.BING_CN_ONLY, TranslationEngineType.GOOGLE_ONLINE ->
             TranslationEngineType.BING_CN_ONLY
@@ -1302,7 +1302,7 @@ private fun OfflineModelsTab(viewModel: AudioTranslatorViewModel) {
         }
     }
 
-    val isParakeetReady = ModelManager.PARAKEET_V2_EN_ID in readyModelIds
+    val isParakeetReady = ModelManager.DEFAULT_ACCURATE_MODEL_ID in readyModelIds
     val totalModelsMb = parakeetSizeMb + opusMtSizeMb
 
     // Precision profile selector (maps to RecognitionMode while keeping Parakeet TDT v2 active)
